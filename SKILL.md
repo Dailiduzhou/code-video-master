@@ -1,0 +1,83 @@
+---
+name: code-video-master
+description: 用代码生成"代码讲解视频"——代码面板、行高亮、内联高亮框、跨多行高亮、终端面板、浮动卡片、烧录字幕，以及给 TTS 用的字幕时间轴（SRT + timeline.json）。只要用户提到代码讲解视频、代码演示动画、把代码做成视频、给代码配字幕/旁白时间轴、复刻 B 站「如果代码会说话」那类风格、或者要给某段代码做讲解视频，就用这个技能。Web 方案，1920×1080 @ 60fps 起。
+---
+
+# code-video-master
+
+输入一份脚本（代码 + 字幕段落 + 聚焦意图），产出**带烧录字幕的视频**和**字幕时间轴**。
+TTS 不在技能范围内——时间轴是给你跑 TTS 用的，跑完把时长回灌即可重新对时。
+
+## 工作流
+
+```bash
+cd <技能目录>            # 依赖已随仓库装好（bun install）
+bun scripts/build-highlight.mjs  <project>   # 1. tree-sitter + 语言服务器 → 着色分段
+bun scripts/build-timeline.mjs  <project>   # 2. script.yaml → timeline.json + subtitles.srt
+bun scripts/validate-timeline.mjs <project>  # 3. 自检（帧对齐 / 越界 / 重叠）
+bun scripts/render.mjs           <project>   # 4. 逐帧截图 → build/frames/
+# 5. 编码：用 ffmpeg-skill 的 sequence.py
+python3 <ffmpeg-skill>/scripts/sequence.py --dir <project>/build/frames \
+    --pattern "frame_%05d.png" --fps 60 -o <project>/out.mp4
+```
+
+`render.mjs` 长片加 `--shards N` 分片并行（帧号是全局的，拼接无接缝）。
+
+## 项目长什么样
+
+```
+<project>/
+├── script.yaml          唯一的手写输入
+├── src/main.rs          代码（也可以内联 source:）
+├── durations.json       可选：TTS 回灌的每段时长
+├── build/               highlight.json / timeline.json / subtitles.srt / frames/
+└── out.mp4
+```
+
+`script.yaml` 的完整写法见 `references/timeline.md`。最小例子：
+
+```yaml
+spec: { width: 1920, height: 1080, fps: 60 }
+code: { file: ./src/main.rs, lang: rust }
+segments:
+  - id: s1
+    text: "这段代码先定义了一个带生命周期的结构体"
+    duration: 2.6
+    focus: { from: 4, to: 8 }
+```
+
+## 几条硬约束
+
+- **`duration` 必须有**。没有 TTS 时由你按旁白长度估一个写进脚本——不要写死公式，
+  估错了改脚本比改代码便宜。
+- **节拍挂在字幕段落上**，不要手写绝对秒数。这样 TTS 时长回灌后，高亮和滚动自动跟着重新对时。
+- **聚焦区间用行号**（1 起始，可跨多行），内联框用**文本**而不是列号。
+- **改风格只改 `scripts/build-timeline.mjs` 的 `STYLE`**，不要散着改 CSS。
+- **编码交给 ffmpeg-skill**（`sequence.py` / `join.py`），不要自己拼 ffmpeg 命令。
+- **语言服务器缺失不是错误**：`build-highlight` 会自动降级成纯 tree-sitter，输出里 `semantic: false`。
+
+## 参考文件
+
+| 文件 | 什么时候读 |
+|---|---|
+| `references/style.md` | 要改版式、配色、动画时长；或者要核对某个尺寸的来源 |
+| `references/timeline.md` | 写 `script.yaml`、加轨道、做 TTS 回灌、换分辨率/帧率 |
+| `references/highlight.md` | 加一门语言、语义层和语法层打架、跨行结构、内联框定位 |
+| `references/pitfalls.md` | 渲染结果不对（模糊失效、元素被盖、chip 溢出、列号错位） |
+
+## 产物
+
+| 文件 | 用途 |
+|---|---|
+| `build/highlight.json` | 每个代码块的着色分段（调试高亮用） |
+| `build/timeline.json` | 渲染器和 TTS 的共同契约 |
+| `build/subtitles.srt` | 字幕时间轴，直接送 TTS |
+| `build/frames/` | 逐帧 PNG（1080p60 下 20 s ≈ 1200 帧） |
+| `out.mp4` | 成片 |
+
+## 规格
+
+- 逻辑舞台 1280×720，`deviceScaleFactor = width/1280`，所以 1080p 是 1.5 倍输出、1440p 是 2 倍
+- 所有轨道时间对齐到 1/fps 帧栅格，换帧率不用改脚本
+- 滚动统一 easeInOutSine，时长 = 距离 × 0.37 s / 42 px（照原片逐帧实测的曲线和速率）
+- 聚焦的高亮落在视频中间 50% 带（y 180–540）内，超出才滚到最近的带边

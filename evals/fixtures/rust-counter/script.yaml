@@ -1,0 +1,24 @@
+spec: { width: 1920, height: 1080, fps: 60 }
+code: { file: ./main.rs, lang: rust }
+
+segments:
+  - id: s1
+    text: "这段代码先定义了一个带生命周期的结构体"
+    duration: 2.6
+    focus: { from: 4, to: 8 }
+  - id: s2
+    text: "tally 方法按 {split} 逐词统计"
+    duration: 3.0
+    focus:
+      - { at: 0.0, from: 15, to: 15 }
+      - { at: 0.8, from: 15, to: 23 }
+    inline: "self.text.split"
+  - id: s3
+    text: "最后在 {main} 里打印结果"
+    duration: 2.4
+    scene: terminal
+    focus: { from: 26, to: 30 }
+    terminal:
+      lines: ["$ cargo run", "Counter { text: \"Hello, hello! world.\" }", "done"]
+      reveal: [0.3, 0.7, 1.1]
+      highlight: 3

@@ -1,0 +1,17 @@
+spec: { width: 1920, height: 1080, fps: 60 }
+code: { file: ./main.go, lang: go }
+
+segments:
+  - id: s1
+    text: "这里先记录了开始时间"
+    duration: 2.6
+    focus: { from: 9, to: 9 }
+  - id: s2
+    text: "算出来的耗时怎么会是 0 呢？"
+    duration: 3.0
+    focus: { from: 12, to: 12 }
+    inline: "time.Since(start).Milliseconds()"
+  - id: s3
+    text: "中间休眠了 100 毫秒再打印 {done}"
+    duration: 2.8
+    focus: { from: 15, to: 15 }

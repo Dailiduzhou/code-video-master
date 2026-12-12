@@ -1,0 +1,72 @@
+# 风格与版式
+
+版式常量集中在 `scripts/build-timeline.mjs` 的 `STYLE` 里，渲染时写进 `timeline.json` 的 `style`，
+模板 `assets/template/scene.js` 把它们注入成 CSS 变量。**改风格只改这一处**。
+
+所有尺寸都是**逻辑像素**（舞台 1280×720）。渲染时 `deviceScaleFactor = meta.scale`，
+1080p 就是 1.5 倍输出，1440p 是 2 倍——字形是矢量、模糊半径按 CSS 像素缩放，不需要重排。
+
+## 版式（从原片逐项实测）
+
+| 常量 | 值 | 含义 |
+|---|---|---|
+| `stageW × stageH` | 1280 × 720 | 逻辑舞台 |
+| `margin` / `radius` | 8 / 8 | 外框边距、面板圆角 |
+| `codeFs` | 27.75 | JetBrains Mono 字号（字符前进宽度 = 0.6em = 16.65px） |
+| `lineH` | 42 | 行高 |
+| `firstLineY` | 40 | 第 1 行中心的 y |
+| `codeX0` / `gutterRight` | 114 / 85 | 代码左缘、行号右缘 |
+| `tabSize` | 4 | tab 展开成几列 |
+| `panelBottom` / `panelBottomOpen` | 712 / 466 | 面板底边（终端未开 / 已开） |
+| `termTop` / `termX0` | 474 / 36 | 终端面板顶边、文字左缘 |
+| `cardBox` | 283,13 → 996,655 | 浮动卡片 |
+| `cardX0` / `cardFirstY` / `cardFs` | 382 / 36 / 28 | 卡片内代码左缘、首行中心、字号 |
+| `subY` / `subH` / `subFs` | 684 / 57 / 28 | 字幕框中心、高度、字号 |
+| `chipFs` / `chipH` / `chipPadX` | 26 / 42 / 10 | 字幕里的 code chip |
+| `boxPad` | 5 | 内联高亮框左右留白（高度 = 行高） |
+
+## 配色
+
+| 类名 | 色值 | 用在哪 |
+|---|---|---|
+| `kw` | `#5cb39b` | 关键字（`impl` `let` `for` `if` `where`） |
+| `kw-type` | `#6cb6ff` | 类型关键字（`struct` `enum` `trait` `type` `union`） |
+| `kw-modifier` | `#d3869b` | 修饰符（`pub` `mut` `const` `static` `ref` `dyn`） |
+| `kw-exception` | `#e06c75` | `try` `panic!` `assert!` |
+| `type` `module` `namespace` | `#d0a983` | 类型标识符、模块、命名空间 |
+| `type-builtin` | `#56a2a0` | 内建类型（`usize` `str` `char`） |
+| `fn` | `#9dc088` | 函数 / 方法 |
+| `field` `const` `label` | `#e5c07b` | 字段、常量、标签 |
+| `var` `param` | `#c8ccd4` | 局部变量、参数 |
+| `self` | `#e06c75` | `self` |
+| `lifetime` | `#c792ea` | 生命周期 `'a` |
+| `macro` | `#56a2a0` | 宏 |
+| `attr` | `#d3869b` | 属性 / 注解 |
+| `str` | `#9dc088` | 字符串 |
+| `num` | `#56a2a0` | 数字 |
+| `com` | `#7c8086` | 注释 |
+| `pun` `op` | `#9aa1ab` | 标点、运算符 |
+| `gut` | `#4a5058` | 行号 |
+| `band` / `accent` | `#142733` / `#33c1fc` | 高亮色带 / 左侧 4px 竖条 |
+| `box` | `#4b96b4` | 内联高亮框描边 |
+| `term` / `chip` / `text` | `#d9dde3` / `#43dafa` / `#ffffff` | 终端文字 / chip 文字 / 字幕文字 |
+| `outer` / `panel` | `#1e222a` / `#0c1016` | 外框 / 面板底色 |
+
+**类名就是 palette 的键**：高亮管线输出的 class 直接对应，`scene.js` 用 palette 的键生成
+`.类名 { color: var(--类名) }`。
+
+## 字幕
+
+- 底框：`rgba(255,255,255,0.08)` + 圆角 8px + `backdrop-filter: blur(12px)`（硬边圆角 + 毛玻璃）
+- chip：`rgba(255,255,255,0.10)` + 文字 `#43dafa`，**必须显式 `line-height: 26px; padding: 8px 10px`**，
+  否则会继承字幕的 `line-height: 57px` 再加 padding，chip 高 66px 直接溢出底框
+- 淡入淡出只作用在 `.sub-bg` 和 `.sub-text` 上——容器一旦 `opacity < 1` 就变成 backdrop root，
+  里面 `.sub-bg` 的 `backdrop-filter` 看不到框外内容，模糊会失效
+
+## 动画时长
+
+`STYLE.timing`：`fadeIn 0.4` / `fadeOut 0.3` / `morph 0.4`（色带滑动、生长）、
+`termSlide 0.8` / `termLine 0.3`、`cardFade 0.8`、`blur 11`（卡片背景高斯模糊半径）、
+`subIn 0.2` / `subOut 0.1`。
+
+全片统一用 **easeInOutSine**（`STYLE.focus.ease`）——这条曲线是照原片逐帧实测出来的。

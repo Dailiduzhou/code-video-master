@@ -1,0 +1,17 @@
+spec: { width: 1920, height: 1080, fps: 60 }
+code: { file: ./main.cpp, lang: cpp }
+
+segments:
+  - id: s1
+    text: "一个定长、零分配的环形缓冲区"
+    duration: 2.8
+    focus: { from: 8, to: 9 }
+  - id: s2
+    text: "emplace 用变参模板原地构造"
+    duration: 3.2
+    focus: { from: 16, to: 22 }
+    inline: "std::forward<Args>(args)"
+  - id: s3
+    text: "pop 返回 {optional}"
+    duration: 2.6
+    focus: { from: 24, to: 29 }

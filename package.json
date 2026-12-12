@@ -1,0 +1,12 @@
+{
+  "name": "code-video-master",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Skill: 代码讲解视频的时间轴与渲染（Web 方案）",
+  "dependencies": {
+    "@vscode/tree-sitter-wasm": "^0.3.1",
+    "puppeteer-core": "^24.0.0",
+    "web-tree-sitter": "^0.27.2"
+  }
+}

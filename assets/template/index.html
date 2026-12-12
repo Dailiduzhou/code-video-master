@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>code-video-master</title>
+<style>
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../fonts/JetBrainsMono-Regular.ttf") format("truetype");
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: #1e222a; }
+
+#stage {
+  position: relative;
+  width: var(--stage-w);
+  height: var(--stage-h);
+  overflow: hidden;
+  background: var(--outer);
+}
+#scene { position: absolute; inset: 0; }
+
+#codePanel {
+  position: absolute;
+  left: var(--margin);
+  top: var(--margin);
+  width: calc(var(--stage-w) - var(--margin) * 2);
+  height: calc(var(--panel-bottom) - var(--margin));
+  border-radius: var(--radius);
+  background: var(--panel);
+  overflow: hidden;
+}
+#codeInner { position: absolute; left: 0; top: 0; width: 100%; }
+
+.line {
+  position: absolute;
+  left: 0;
+  height: var(--line-h);
+  display: flex;
+  align-items: center;
+  font: var(--code-fs) / var(--line-h) "JetBrains Mono", monospace;
+  white-space: pre;
+  tab-size: var(--tab-size);
+  font-variant-ligatures: none;
+  color: var(--id);
+}
+.gut { width: calc(var(--gutter-right) - var(--margin)); text-align: right; color: var(--gut); flex: none; }
+.code { padding-left: calc(var(--code-x0) - var(--gutter-right)); flex: none; }
+
+.hl { position: absolute; left: 0; width: 100%; opacity: 0; }
+.hl-fill { position: absolute; inset: 0; background: var(--band); }
+.hl-bar { position: absolute; left: 0; top: 0; width: 4px; height: 100%; background: var(--accent); }
+
+#inlineBox {
+  position: absolute;
+  border: 1.5px solid var(--box);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  opacity: 0;
+}
+
+#termPanel {
+  position: absolute;
+  left: var(--margin);
+  top: var(--term-top);
+  width: calc(var(--stage-w) - var(--margin) * 2);
+  height: calc(var(--panel-bottom) - var(--term-top));
+  border-radius: var(--radius);
+  background: var(--panel);
+  overflow: hidden;
+}
+#termPanel .line { left: calc(var(--term-x0) - var(--margin)); color: var(--term); }
+
+#card {
+  position: absolute;
+  left: var(--card-left);
+  top: var(--card-top);
+  width: var(--card-w);
+  height: var(--card-h);
+  border-radius: var(--radius);
+  background: var(--panel);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  overflow: hidden;
+  opacity: 0;
+}
+#card .line { left: var(--card-x0); font-size: var(--card-fs); color: var(--id); }
+
+#subtitle {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--margin);
+  height: var(--sub-h);
+}
+.sub {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  margin: 0 auto;
+  width: fit-content;
+  height: var(--sub-h);
+  padding: 0 var(--sub-pad-x);
+  display: flex;
+  align-items: center;
+  isolation: isolate;
+  color: var(--text);
+  font: var(--sub-fs) / var(--sub-h) "PingFang SC", "Hiragino Sans GB", sans-serif;
+  white-space: nowrap;
+}
+.sub-bg {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: var(--sub-radius);
+  background: rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.sub code {
+  font-family: "JetBrains Mono", monospace;
+  font-size: var(--chip-fs);
+  line-height: var(--chip-fs);
+  color: var(--chip);
+  background: rgba(255, 255, 255, 0.10);
+  border-radius: 4px;
+  padding: calc((var(--chip-h) - var(--chip-fs)) / 2) var(--chip-pad-x);
+  margin: 0 var(--chip-gap);
+}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="scene">
+    <div id="codePanel"><div id="codeInner"></div></div>
+    <div id="termPanel"></div>
+  </div>
+  <div id="card"></div>
+  <div id="subtitle"></div>
+</div>
+<script src="scene.js"></script>
+</body>
+</html>

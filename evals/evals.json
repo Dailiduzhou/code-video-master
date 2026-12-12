@@ -1,0 +1,49 @@
+{
+  "skill_name": "code-video-master",
+  "evals": [
+    {
+      "id": 1,
+      "name": "rust-counter",
+      "prompt": "把 evals/fixtures/rust-counter 这段 Rust 代码做成一条 1080p60 的讲解视频，要字幕、带终端面板，字幕时间轴也给我一份（我要拿去跑 TTS）。",
+      "expected_output": "build/ 里有 highlight.json / timeline.json / subtitles.srt / frames/，编码出 out.mp4；1920×1080、60fps；pub 和 struct 是不同颜色；跨行高亮从第 15 行生长到第 23 行；终端第三行有高亮条且文字没被盖住；SRT 有 3 条。",
+      "files": ["evals/fixtures/rust-counter/script.yaml", "evals/fixtures/rust-counter/main.rs"],
+      "assertions": [
+        { "text": "build-highlight 输出 main 块的 semantic 为 true（rust-analyzer 可用）", "passed": null, "evidence": "" },
+        { "text": "timeline.meta 是 1920×1080、fps 60，frames 等于 duration×60", "passed": null, "evidence": "" },
+        { "text": "validate-timeline 退出码 0", "passed": null, "evidence": "" },
+        { "text": "subtitles.srt 有 3 条，时间与 subtitle 轨道一致", "passed": null, "evidence": "" },
+        { "text": "highlight 轨道里有 main 块从 15–15 变到 15–23 的 morph 关键帧", "passed": null, "evidence": "" },
+        { "text": "第 5 行里 pub 的类名是 kw-modifier、struct 的类名是 kw-type（不是同一个）", "passed": null, "evidence": "" },
+        { "text": "终端轨道有面板滑入 + 3 行出现 + 第 3 行高亮", "passed": null, "evidence": "" },
+        { "text": "抽一帧看：色带在文字下面、字幕 chip 在字幕底框内", "passed": null, "evidence": "" }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "cpp-ring",
+      "prompt": "用 code-video-master 给 evals/fixtures/cpp-ring 的 C++ 模板类做讲解视频，1080p60，内联高亮框圈住 std::forward 那一处。",
+      "expected_output": "成片 1920×1080、60fps；template/class/public 是关键字色、块注释是注释色；内联框贴合 std::forward<Args>(args)；SRT 3 条。",
+      "files": ["evals/fixtures/cpp-ring/script.yaml", "evals/fixtures/cpp-ring/main.cpp"],
+      "assertions": [
+        { "text": "第 6–7 行的块注释整段是 com 类（跨行没被切断）", "passed": null, "evidence": "" },
+        { "text": "第 8 行 template 的类名是 kw-type", "passed": null, "evidence": "" },
+        { "text": "inline 轨道的 line/col/len 覆盖 std::forward<Args>(args) 且不越界", "passed": null, "evidence": "" },
+        { "text": "validate-timeline 退出码 0", "passed": null, "evidence": "" },
+        { "text": "SRT 3 条，帧对齐", "passed": null, "evidence": "" }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "go-defer",
+      "prompt": "把 evals/fixtures/go-defer 的 Go defer 小程序做成讲解视频，1080p60，字幕带 code chip。",
+      "expected_output": "成片 1920×1080、60fps；第 9/12/15 行依次高亮；内联框圈住 time.Since(start).Milliseconds()；字幕里 done 是 chip 且没溢出底框。",
+      "files": ["evals/fixtures/go-defer/script.yaml", "evals/fixtures/go-defer/main.go"],
+      "assertions": [
+        { "text": "highlight 轨道有 3 段，依次是第 9、12、15 行", "passed": null, "evidence": "" },
+        { "text": "inline 轨道定位到第 12 行的 time.Since(start).Milliseconds()", "passed": null, "evidence": "" },
+        { "text": "scroll 轨道的滚动量都 ≥ 0", "passed": null, "evidence": "" },
+        { "text": "抽一帧看：字幕底框硬边圆角、chip 在框内、背景有毛玻璃", "passed": null, "evidence": "" }
+      ]
+    }
+  ]
+}
