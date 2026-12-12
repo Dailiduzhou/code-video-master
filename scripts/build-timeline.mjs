@@ -251,10 +251,11 @@ export function buildTimeline({ script, highlight, durations = {} }) {
   };
 }
 
-export function toSrt(timeline) {
+// field=plain 是字幕显示文本；field=say 是送 TTS 的文本（可能和显示文本不同）
+export function toSrt(timeline, field = "plain") {
   return (
     timeline.tracks.subtitle
-      .map((s, i) => `${i + 1}\n${srtTime(s.from)} --> ${srtTime(s.to)}\n${s.plain}\n`)
+      .map((s, i) => `${i + 1}\n${srtTime(s.from)} --> ${srtTime(s.to)}\n${s[field]}\n`)
       .join("\n") + "\n"
   );
 }
@@ -276,11 +277,12 @@ async function main() {
   const timeline = buildTimeline({ script, highlight, durations });
   const buildDir = path.join(projectDir, "build");
   writeFileSync(path.join(buildDir, "timeline.json"), JSON.stringify(timeline, null, 1));
-  writeFileSync(path.join(buildDir, "subtitles.srt"), toSrt(timeline));
+  writeFileSync(path.join(buildDir, "subtitles.srt"), toSrt(timeline, "plain"));
+  writeFileSync(path.join(buildDir, "tts.srt"), toSrt(timeline, "say"));
   for (const p of timeline.problems) console.error(`⚠ ${p}`);
   console.log(
     `→ timeline.json（${timeline.meta.frames} 帧 @ ${timeline.meta.fps} fps，${timeline.meta.width}×${timeline.meta.height}）` +
-      ` / subtitles.srt（${timeline.tracks.subtitle.length} 条）`,
+      ` / subtitles.srt + tts.srt（各 ${timeline.tracks.subtitle.length} 条）`,
   );
 }
 

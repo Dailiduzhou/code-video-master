@@ -23,6 +23,16 @@ python3 <ffmpeg-skill>/scripts/sequence.py --dir <project>/build/frames \
 
 `render.mjs` 长片加 `--shards N` 分片并行（帧号是全局的，拼接无接缝）。
 
+配 TTS（工具自备，本技能只管对接）：
+
+```bash
+# build/tts.srt 是送 TTS 的文本（段落里的 say，缺省等于显示文本）
+<你的 TTS> --srt <project>/build/tts.srt --fit        # → timeline.wav + report.json + aligned.srt
+bun scripts/check-tts-report.mjs <project> --report <report.json>   # 找出加速过多/溢出的段落
+# 有告警就改 script.yaml 里对应段落的 duration，重跑 build-timeline + TTS（缓存按内容哈希，很快）
+# 最后混音：用 ffmpeg-skill 的 audio.py 把 timeline.wav 合进 out.mp4
+```
+
 ## 项目长什么样
 
 ```
@@ -49,7 +59,8 @@ segments:
 ## 几条硬约束
 
 - **`duration` 必须有**。没有 TTS 时由你按旁白长度估一个写进脚本——不要写死公式，
-  估错了改脚本比改代码便宜。
+  估错了改脚本比改代码便宜。**宁可估宽**：TTS 的 `--fit` 会加速塞进槽位，
+  实测 1.22 倍以上可懂度明显下降，1.30 倍是上限，超了直接溢出。
 - **节拍挂在字幕段落上**，不要手写绝对秒数。这样 TTS 时长回灌后，高亮和滚动自动跟着重新对时。
 - **聚焦区间用行号**（1 起始，可跨多行），内联框用**文本**而不是列号。
 - **改风格只改 `scripts/build-timeline.mjs` 的 `STYLE`**，不要散着改 CSS。

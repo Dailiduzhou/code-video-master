@@ -79,15 +79,35 @@ segments:
 所有轨道时间都 `snap` 到 1/fps 栅格。60 fps 下 0.4 s = 24 帧；30 fps 下 0.4 s = 12 帧。
 换帧率时不需要改脚本，`build-timeline` 会重新对齐。
 
-## TTS 回灌
+## 配 TTS
 
-1. `build-timeline` 产出 `build/subtitles.srt` 和 `timeline.json`（含每段 `say`）
-2. 拿 `say` 去跑 TTS，得到每段音频时长
-3. 写 `<project>/durations.json`：`{ "s1": 2.61, "s2": 3.04, ... }`
-4. 重跑 `build-timeline` → 字幕、高亮、滚动全部按新时长重新对时
-5. 重跑 `render` → 编码
+时间轴和 TTS 天然对齐：`build-timeline` 出的 SRT 槽位就是 TTS 摆放音频的位置，
+所以视频字幕和语音用同一份时间，不用二次对时。
 
-`durations.json` 存在时优先于 `script.yaml` 里的 `duration`。
+流程：
+
+1. `build-timeline` 产出两份 SRT：
+   - `build/subtitles.srt` — 显示文本（`plain`，`{}` 里的 chip 标记已去掉）
+   - `build/tts.srt` — 送 TTS 的文本（`say`，段落里没写 `say` 就等于显示文本）
+2. TTS 吃 `tts.srt`，吐出 `timeline.wav` + `report.json` + `aligned.srt`
+3. `bun scripts/check-tts-report.mjs <project> --report <report.json>` 体检
+4. 有告警 → 改 `script.yaml` 里对应段落的 `duration` → 重跑 `build-timeline` + TTS
+   （TTS 的片段缓存按内容哈希，改时间轴不重新合成，很快）
+5. 渲染 → 用 ffmpeg-skill 的 `audio.py` 把 `timeline.wav` 合进成片
+
+`report.json` 的 `cues[]` 按序号对应 `script.yaml` 的 `segments` 顺序，字段：
+`start`（起点）、`slot`（槽位）、`duration`（实际音频长度）、`speed`（语速）、
+`status`（`synth` 自然语速放得下 / `fit` 加速后放得下 / `overflow` 加速到上限仍超出）。
+
+**时长要估宽**。实测：7 个字塞进 1.0 秒，加速到 1.22 倍可懂度就明显下降；
+1.30 倍是 `--fit` 的上限，再长直接 `overflow`，音频会压到下一条上——视频救不了，
+只能放宽槽位或精简文案。
+
+## durations.json（另一条路）
+
+如果你是**先有音频时长再定时间轴**（比如先合成再排版），写 `<project>/durations.json`：
+`{ "s1": 2.61, "s2": 3.04 }`，`build-timeline` 会优先用它覆盖 `script.yaml` 里的 `duration`。
+存在时优先于脚本里的值。
 
 ## 校验
 
