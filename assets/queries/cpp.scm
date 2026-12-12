@@ -1,3 +1,5 @@
+; 取自 nvim-treesitter（https://github.com/nvim-treesitter/nvim-treesitter），Apache-2.0
+; 已改写：#lua-match? → #match?，#contains? → #match?，Lua 字符类 → JS 正则
 ; inherits: c
 
 ((identifier) @variable.member

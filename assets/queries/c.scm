@@ -1,3 +1,5 @@
+; 取自 nvim-treesitter（https://github.com/nvim-treesitter/nvim-treesitter），Apache-2.0
+; 已改写：#lua-match? → #match?，#contains? → #match?，Lua 字符类 → JS 正则
 ; Lower priority to prefer @variable.parameter when identifier appears in parameter_declaration.
 ((identifier) @variable
   (#set! priority 95))
