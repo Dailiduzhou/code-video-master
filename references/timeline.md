@@ -10,6 +10,12 @@ spec: { width: 1920, height: 1080, fps: 60 }
 code:  { file: ./src/main.rs, lang: rust }      # 主代码块（名字固定叫 main）
 blocks:                                          # 额外代码块，给卡片用
   runtime: { file: ./runtime.rs, lang: rust }
+  entry: { file: ./entry.rs, lang: rust }
+
+style:                                           # 可选：深度合并覆盖 STYLE（数组整体替换）
+  layout:
+    cardBox: [140, 13, 1140, 655]
+    cardFs: 24
 
 segments:
   - id: s1
@@ -41,6 +47,12 @@ segments:
     duration: 5.0
     scene: card
     card: { block: runtime, focus: { from: 8, to: 8 } }
+
+  - id: s5
+    text: "换成另一个调用点"
+    duration: 4.0
+    scene: card
+    card: { block: entry, focus: { from: 3, to: 4 } }   # 换卡片：旧内容先淡完，新内容再淡入
 ```
 
 `duration` 缺一个就报错——由 agent 按旁白长度估一个写进脚本，或用 TTS 的 `durations.json` 回灌。
@@ -54,11 +66,21 @@ segments:
 | `highlight` | `{block, at, from, to, fadeIn}` / `{block, at, from, to, morph}` / `{block, at, fadeOut}` | 某个代码块的高亮色带 |
 | `inline` | `{block, at, until, line, col, len, fadeIn, fadeOut}` | 内联高亮框 |
 | `terminal` | `{at, dur}`（面板滑入）/ `{at, line, dur}`（某行出现）/ `{at, highlight, dur}` | 终端面板 |
-| `card` | `{at, dur, block}` | 浮动卡片淡入 + 背景模糊 |
+| `card` | `{at, dur, block}` / `{at, dur, block, out}` | 某张卡片的内容淡入 / 淡出（背景同时模糊压暗） |
+| `cardBox` | `{at, dur}` / `{at, dur, out}` | 卡片框淡入 / 淡出；连续多张卡片只算一次出现 |
 | `subtitle` | `{id, from, to, text, plain, chips, say}` | 字幕（`text` 带 `{}` 标记，`plain` 去掉标记，`say` 送 TTS） |
 
 色带在同一代码块上连续出现时用 `morph`（滑动/生长），第一次出现用 `fadeIn`，
 段落结束且下一段不接着高亮时补一个 `fadeOut`。
+
+## 卡片
+
+- `card: { block, focus }` 写在哪一段，卡片就在那一段出现；相邻段落写同一个 `block` 时保持显示，不重复淡入
+- 换 `block`：旧内容在上一段结束前淡完，新内容从下一段起点淡入，卡片框保持不透明——两张内容不会叠在一起
+- 后面没有卡片：整张卡片连框一起淡出；视频以卡片结尾时保持到最后一帧
+- 卡片的高亮只跟着同一张卡片延续，不跟主面板的 `focus` 混
+- 内联框只支持主面板，卡片里没有
+- 默认 713px 宽、28px 字号，只放得下约 36 个字符；真实代码一行常超过，用 `style.layout.cardBox` + `cardFs` 加宽
 
 ## 聚焦滚动
 

@@ -1,7 +1,8 @@
 # 风格与版式
 
 版式常量集中在 `scripts/build-timeline.mjs` 的 `STYLE` 里，渲染时写进 `timeline.json` 的 `style`，
-模板 `assets/template/scene.js` 把它们注入成 CSS 变量。**改风格只改这一处**。
+模板 `assets/template/scene.js` 把它们注入成 CSS 变量。**改风格只改这一处**
+（单个工程可以用 `script.yaml` 的 `style:` 覆盖，见文末）。
 
 所有尺寸都是**逻辑像素**（舞台 1280×720）。渲染时 `deviceScaleFactor = meta.scale`，
 1080p 就是 1.5 倍输出，1440p 是 2 倍——字形是矢量、模糊半径按 CSS 像素缩放，不需要重排。
@@ -70,3 +71,22 @@
 `subIn 0.2` / `subOut 0.1`。
 
 全片统一用 **easeInOutSine**（`STYLE.focus.ease`）——这条曲线是照原片逐帧实测出来的。
+
+## 单个工程覆盖（`script.yaml` 的 `style:`）
+
+`style:` 会**深度合并**到 `STYLE` 上：对象逐层合并，数组整体替换。只写要改的键，不用复制整份：
+
+```yaml
+style:
+  layout:
+    cardBox: [140, 13, 1140, 655]   # 数组整体替换，不是逐项合并
+    cardX0: 200
+    cardFs: 24
+  timing:
+    cardFade: 0.6
+```
+
+合并后的值写进 `timeline.json` 的 `style`，渲染器和 `render.mjs` 的字体预加载都读它，不用再改别处。
+
+常见用途：卡片默认 713px 宽、28px 字号，只放得下约 36 个字符，而真实代码一行常超过；
+加宽到 1000px、字号 24 就放得下约 65 个字符。

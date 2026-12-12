@@ -15,7 +15,7 @@ cd <技能目录>            # 依赖已随仓库装好（bun install）
 bun scripts/build-highlight.mjs  <project>   # 1. tree-sitter + 语言服务器 → 着色分段
 bun scripts/build-timeline.mjs  <project>   # 2. script.yaml → timeline.json + subtitles.srt
 bun scripts/validate-timeline.mjs <project>  # 3. 自检（帧对齐 / 越界 / 重叠）
-bun scripts/render.mjs           <project>   # 4. 逐帧截图 → build/frames/
+bun scripts/render.mjs           <project>   # 4. 逐帧截图 → build/frames/（--shards N 并行；--repair 只复检已有帧）
 # 5. 编码：用 ffmpeg-skill 的 sequence.py
 python3 <ffmpeg-skill>/scripts/sequence.py --dir <project>/build/frames \
     --pattern "frame_%05d.png" --fps 60 -o <project>/out.mp4
@@ -63,7 +63,8 @@ segments:
   实测 1.22 倍以上可懂度明显下降，1.30 倍是上限，超了直接溢出。
 - **节拍挂在字幕段落上**，不要手写绝对秒数。这样 TTS 时长回灌后，高亮和滚动自动跟着重新对时。
 - **聚焦区间用行号**（1 起始，可跨多行），内联框用**文本**而不是列号。
-- **改风格只改 `scripts/build-timeline.mjs` 的 `STYLE`**，不要散着改 CSS。
+- **改风格只改两处**：全局默认是 `scripts/build-timeline.mjs` 的 `STYLE`；单个工程用 `script.yaml` 的
+  `style:` 深度合并覆盖（数组整体替换，见 `references/style.md`）。不要散着改 CSS。
 - **编码交给 ffmpeg-skill**（`sequence.py` / `join.py`），不要自己拼 ffmpeg 命令。
 - **语言服务器缺失不是错误**：`build-highlight` 会自动降级成纯 tree-sitter，输出里 `semantic: false`。
 
@@ -92,3 +93,5 @@ segments:
 - 所有轨道时间对齐到 1/fps 帧栅格，换帧率不用改脚本
 - 滚动统一 easeInOutSine，时长 = 距离 × 0.37 s / 42 px（照原片逐帧实测的曲线和速率）
 - 聚焦的高亮落在视频中间 50% 带（y 180–540）内，超出才滚到最近的带边
+- 截图前等两次 rAF，并连拍到连续两次 PNG 大小相差 <0.5% 才采用；渲染后按相邻帧大小复检、重拍坏帧。
+  headless Chrome 约 0.1–0.25% 的概率截到「3×3 平铺」的半成品帧，表现为单帧闪烁

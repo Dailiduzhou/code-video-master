@@ -36,6 +36,12 @@
 - **分片时帧号用全局的**，各 worker 写同一个目录（或各自编码后 `join.py --copy`），
   拼接处没有接缝。
 - **字体要用具名字体**（`"JetBrains Mono"`、`"PingFang SC"`），`system-ui` 在 macOS 上量不准。
+- **headless Chrome 约 0.1–0.25% 的概率把表面画成「3×3 平铺」的半成品帧**（同一个左上角区域重复九次，
+  没有高亮条和字幕），单帧 16 ms，肉眼就是闪一下；之前「个别帧字幕没有高斯模糊」也是它。
+  截图前等两次 rAF 能把概率降到约 1/3；连拍到连续两次 PNG 大小相差 <0.5% 才采用
+  （平铺帧 PNG 小 3.5–17%，正常帧之间 <0.2%）；渲染后再按相邻帧大小复检、重拍。
+  `captureBeyondViewport: false` 和各种 Chrome 参数（`--run-all-compositor-stages-before-draw`、
+  `--disable-partial-raster`、`--disable-gpu`）都压不住。
 
 ## 依赖
 
