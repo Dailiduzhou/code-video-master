@@ -105,13 +105,13 @@
     inlineCount: mainInline.length,
   });
 
-  const cardKey = tracks.card[0];
-  const cardPanel = cardKey
-    ? buildPanel(blocks[cardKey.block], card, {
-        top0: L.cardFirstY - L.lineH / 2 - L.cardBox[1],
-        gutter: false,
-      })
-    : null;
+  // 卡片：每个代码块一个宿主层，各自淡入淡出（换卡片时旧内容先淡完、新内容再淡入）
+  const cardTop0 = L.cardFirstY - L.lineH / 2 - L.cardBox[1];
+  const cardPanels = {};
+  for (const name of new Set(tracks.card.map((k) => k.block))) {
+    const host = el("div", "", card, { position: "absolute", inset: "0", opacity: 0 });
+    cardPanels[name] = { host, ...buildPanel(blocks[name], host, { top0: cardTop0, gutter: false }) };
+  }
 
   // 高亮条先建，保证画在终端文字下面
   const termHl = el("div", "hl", termPanel);
@@ -184,6 +184,16 @@
     return y;
   }
 
+  // 浮动卡片：内容按每张卡片自己的 in / out 关键帧取值；框只看 cardBox 轨道（换卡片时框不闪）
+  function trackOpacity(list, t, block) {
+    let o = 0;
+    for (const k of list) {
+      if ((block && k.block !== block) || t < k.at) continue;
+      o = k.out ? 1 - ease((t - k.at) / k.dur) : ease((t - k.at) / k.dur);
+    }
+    return o;
+  }
+
   const ADV = L.codeFs * 0.6; // JetBrains Mono 的字符前进宽度 = 0.6em
 
   function renderAt(t) {
@@ -219,13 +229,14 @@
     }
 
     // 浮动卡片
-    const k = cardKey ? ease((t - cardKey.at) / cardKey.dur) : 0;
+    const k = trackOpacity(tracks.cardBox || [], t);
+    for (const [name, p] of Object.entries(cardPanels)) {
+      p.host.style.opacity = trackOpacity(tracks.card, t, name);
+      applyHighlight(p.hl, hlByBlock[name], t, cardTop0);
+    }
     scene.style.filter = k > 0 ? `blur(${T.blur * k}px) brightness(${lerp(1, 0.72, k)})` : "none";
     card.style.opacity = k;
     card.style.transform = `scale(${lerp(0.96, 1, k)})`;
-    if (cardPanel) {
-      applyHighlight(cardPanel.hl, hlByBlock[cardKey.block], t, L.cardFirstY - L.lineH / 2 - L.cardBox[1]);
-    }
 
     // 字幕：淡入淡出只作用在子元素上——容器一旦 opacity<1 就变成 backdrop root，
     // 里面 .sub-bg 的 backdrop-filter 就看不到框外内容，模糊会失效。
