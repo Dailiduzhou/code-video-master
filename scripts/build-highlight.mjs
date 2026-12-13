@@ -129,8 +129,13 @@ const KEEP_SYNTAX_TYPE = new Set(["keyword", "modifier"]);
 // 内建类型（rust-analyzer 把 usize/str 也标成 namespace）、self（表达式位置被标成 const）、
 // 常量、字面量、注释、生命周期。
 const KEEP_SYNTAX_CLASS = new Set([
-  "type-builtin", "self", "const", "str", "num", "com", "lifetime",
+  "type-builtin", "self", "str", "num", "com", "lifetime",
 ]);
+// 语法层的函数调用 / 宏 / 字段 / 常量比语义层「解析不出来」的结果更可信：
+// 节选代码里 rust-analyzer 会把方法调用和字段访问报成 namespace / variable，这时别把 fn / field 降级；
+// 真正的常量（MAX_SIZE）语义层只报 const → var，也要保住语法层的 const
+const STRONG_SYNTAX_CLASS = new Set(["fn", "macro", "field", "const"]);
+const WEAK_SEM_CLASS = new Set(["module", "var", "param", "const", "field"]);
 
 let parserReady = null;
 async function tsCaptures(code, lang) {
@@ -195,9 +200,24 @@ function miniCaptures(code, lang) {
     if (lang === "dockerfile") {
       const inst = /^(\s*)([A-Za-z][A-Za-z0-9_]*)(\s|$)/.exec(line);
       if (inst) push(row, inst[1].length, inst[2].length, "keyword");
+      // FROM <镜像> AS <阶段名>：镜像按类型、阶段名按标签
+      const from = /^(\s*)FROM\s+(\S+)(?:\s+AS\s+(\S+))?/i.exec(line);
+      if (from) {
+        const imageStart = line.indexOf(from[2], from[1].length + 4);
+        push(row, imageStart, from[2].length, "type");
+        if (from[3]) push(row, line.lastIndexOf(from[3]), from[3].length, "label");
+      }
+      for (const m of line.matchAll(/\bAS\b/g)) push(row, m.index, 2, "keyword");
+      // ENV / ARG 的键是环境变量名；COPY --from= 指向的是构建阶段名
+      if (/^\s*(?:ENV|ARG)\s/.test(line)) {
+        for (const m of line.matchAll(/([A-Za-z_][A-Za-z0-9_]*)=/g)) push(row, m.index, m[1].length, "constant");
+      }
+      for (const m of line.matchAll(/--from=([\w.-]+)/g)) push(row, m.index + 7, m[1].length, "label");
       for (const m of line.matchAll(/(?<![\w-])--?[A-Za-z][\w-]*/g)) push(row, m.index, m[0].length, "attribute");
       for (const m of line.matchAll(/"[^"]*"/g)) push(row, m.index, m[0].length, "string");
       for (const m of line.matchAll(/\$\{[^}]*\}|\$[A-Za-z_]\w*/g)) push(row, m.index, m[0].length, "constant");
+      for (const m of line.matchAll(/(?<![\w.-])\d+(?![\w.-])/g)) push(row, m.index, m[0].length, "number");
+      for (const m of line.matchAll(/=(?!=)/g)) push(row, m.index, 1, "operator");
     } else {
       const key = /^(\s*-?\s*)([\w.$-]+)(:)/.exec(line);
       if (key) push(row, key[1].length, key[2].length, "property");
@@ -209,8 +229,44 @@ function miniCaptures(code, lang) {
   return caps;
 }
 
+// 属性宏内部：rust-analyzer 只给 namespace / generic / string / operator 再加一个 attribute 修饰符。
+// 整段涂成一个颜色会把字段、参数、字符串全糊掉，这里按上下文还原成有意义的分类。
+function attributeClass(t, text) {
+  if (t.type === "attributeBracket") return "attr"; // #[ 和 ]
+  if (t.type === "namespace") return "attr"; // 属性路径：tracing::instrument / derive / tokio::main
+  if (t.type === "string" || t.type === "number" || t.type === "regexp") return SEM_CLASS[t.type];
+  if (t.type === "operator") return "op";
+  if (/^\s*#\[derive\b/.test(text)) return "macro"; // derive 的参数是 derive 宏
+  const after = text.slice(t.col + t.len).trimStart();
+  const before = text.slice(0, t.col).trimEnd();
+  if (after.startsWith("=")) return "field"; // name = … / subscriber_email = …
+  if (before.endsWith(".")) return "field"; // %form.email 里的 email
+  if (after.startsWith("(")) return "attr"; // skip( / fields(
+  return "var"; // form / pool 这类值
+}
+
+// 宏参数里 tree-sitter 只把 self.foo / a.b / a.b() 当普通标识符，补成字段和方法调用
+const NOT_FIELD = new Set(["await", "self", "super", "crate", "Self", "true", "false"]);
+function promoteMacroTokens(chars, code) {
+  code.split("\n").forEach((text, row) => {
+    const line = chars[row];
+    if (!line) return;
+    // 注意不能把「后面跟括号」写进正则的前瞻：贪婪匹配会回退成更短的标识符，把方法调用也补成字段
+    for (const m of text.matchAll(/\.([A-Za-z_][A-Za-z0-9_]*)/g)) {
+      if (NOT_FIELD.has(m[1])) continue;
+      const isCall = /^\s*\(/.test(text.slice(m.index + 1 + m[1].length));
+      const cls = isCall ? "fn" : "field";
+      const start = m.index + 1;
+      for (let i = start; i < start + m[1].length && i < line.length; i += 1) {
+        if (line[i] === null || line[i] === "var") line[i] = cls;
+      }
+    }
+  });
+}
+
 export async function highlightBlock(code, lang, { semantic = true } = {}) {
   const chars = code.split("\n").map((l) => new Array(l.length).fill(null));
+  const lines = code.split("\n");
   const mini = MINI_LEXERS.has(lang);
   for (const c of mini ? miniCaptures(code, lang) : await tsCaptures(code, lang)) {
     const cls = TS_CLASS[c.name];
@@ -222,21 +278,30 @@ export async function highlightBlock(code, lang, { semantic = true } = {}) {
     const tokens = await semanticTokens({ lang, code });
     tokenCount = tokens.length;
     for (const t of tokens) {
-      let cls = SEM_CLASS[t.type];
-      if (t.mods.includes("attribute")) cls = "attr"; // #[derive(...)] 里的 derive
+      const text = lines[t.line - 1] ?? "";
+      const cls = t.mods.includes("attribute") ? attributeClass(t, text) : SEM_CLASS[t.type];
       if (!cls) continue;
       const line = chars[t.line - 1];
       if (!line) continue;
-      // 语法层没上色的位置直接补（查询漏掉的关键字靠这一层兜底）；
-      // 语法层上过的位置只有非关键字 token 才允许覆盖，保住 kw-type / kw-modifier 的区分
       const keepType = KEEP_SYNTAX_TYPE.has(t.type);
       for (let i = t.col; i < t.col + t.len && i < line.length; i += 1) {
         const cur = line[i];
-        if (cur === null || (!keepType && !KEEP_SYNTAX_CLASS.has(cur))) line[i] = cls;
+        if (cur === null) {
+          line[i] = cls; // 语法层没上色的位置直接补（查询漏掉的关键字靠这一层兜底）
+        } else if (keepType) {
+          // 关键字：语法层有颜色就不动，保住 kw-type / kw-modifier 的区分
+        } else if (KEEP_SYNTAX_CLASS.has(cur)) {
+          // 语法层给的内建类型 / self / 字面量 / 注释更准
+        } else if (STRONG_SYNTAX_CLASS.has(cur) && WEAK_SEM_CLASS.has(cls)) {
+          // 节选代码里语义层解析不出类型，会把方法调用 / 字段访问报成 namespace / variable
+        } else {
+          line[i] = cls;
+        }
       }
     }
   }
-  return { lang, lines: code.split("\n"), segments: toSegments(chars), semantic: tokenCount > 0, tokenCount };
+  if (!mini) promoteMacroTokens(chars, code);
+  return { lang, lines, segments: toSegments(chars), semantic: tokenCount > 0, tokenCount };
 }
 
 // ---- CLI -----------------------------------------------------------------

@@ -15,9 +15,13 @@ export const STYLE = {
     "kw-import": "#5cb39b", "kw-coroutine": "#5cb39b", "kw-directive": "#5cb39b",
     "kw-exception": "#e06c75",
     type: "#d0a983", "type-builtin": "#56a2a0", module: "#d0a983", namespace: "#d0a983",
-    fn: "#9dc088", field: "#e5c07b", const: "#e5c07b", var: "#c8ccd4", param: "#c8ccd4",
-    self: "#e06c75", lifetime: "#c792ea", macro: "#56a2a0", attr: "#d3869b", label: "#e5c07b",
-    str: "#9dc088", num: "#56a2a0", com: "#7c8086", pun: "#9aa1ab", op: "#9aa1ab",
+    fn: "#9dc088", macro: "#56a2a0",
+    // 字段、常量、变量、参数各自一色，和 rust-analyzer 的语义分类对齐
+    field: "#f0a45d", const: "#4fc1ff", label: "#f0a45d",
+    var: "#c8ccd4", param: "#a7b3c2",
+    self: "#e06c75", lifetime: "#c792ea", attr: "#d3869b",
+    // 字符串不能和函数同色（原来都是 #9dc088），否则链式调用和字面量分不开
+    str: "#b4a7e8", num: "#56a2a0", com: "#7c8086", pun: "#9aa1ab", op: "#9aa1ab",
     gut: "#4a5058", band: "#142733", accent: "#33c1fc", box: "#4b96b4",
     term: "#d9dde3", chip: "#43dafa", text: "#ffffff",
   },
