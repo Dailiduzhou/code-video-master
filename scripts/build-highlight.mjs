@@ -35,6 +35,13 @@ export const TS_CLASS = {
   "keyword.coroutine": "kw-coroutine",
   "keyword.exception": "kw-exception",
   "keyword.directive": "kw-directive",
+  "keyword.directive.define": "kw-directive",
+  // 控制流关键字：查询里分成 conditional / repeat / return / debug，映射漏了它们就整段不上色
+  "keyword.conditional": "kw",
+  "keyword.conditional.ternary": "kw",
+  "keyword.repeat": "kw",
+  "keyword.return": "kw",
+  "keyword.debug": "kw",
   "keyword.operator": "op",
   "keyword.function": "kw",
   type: "type",
@@ -49,9 +56,11 @@ export const TS_CLASS = {
   constant: "const",
   "constant.builtin": "const",
   "constant.macro": "macro",
+  boolean: "const",
   function: "fn",
   "function.call": "fn",
   "function.method": "fn",
+  "function.method.call": "fn",
   "function.builtin": "fn",
   "function.macro": "macro",
   macro: "macro",
@@ -59,17 +68,22 @@ export const TS_CLASS = {
   "string.special": "str",
   "string.special.symbol": "str",
   "string.regex": "str",
+  "string.regexp": "str",
+  "string.escape": "str",
   character: "str",
   "character.special": "str",
   escape: "str",
   number: "num",
   float: "num",
+  "number.float": "num",
   comment: "com",
+  "comment.documentation": "com",
   "punctuation.delimiter": "pun",
   "punctuation.bracket": "pun",
   "punctuation.special": "pun",
   operator: "op",
   attribute: "attr",
+  "attribute.builtin": "attr",
   label: "label",
   module: "module",
   namespace: "namespace",
@@ -163,26 +177,62 @@ function toSegments(chars) {
   });
 }
 
+// Dockerfile / YAML 没有 tree-sitter 语法，文件又小到只需要给几类 token 上色。
+// 只用于展示，不追求完整词法。
+const MINI_LEXERS = new Set(["dockerfile", "yaml"]);
+
+function miniCaptures(code, lang) {
+  const caps = [];
+  const push = (row, col, len, name) => {
+    if (len > 0) caps.push({ name, start: { row, column: col }, end: { row, column: col + len } });
+  };
+  code.split("\n").forEach((line, row) => {
+    const comment = /^(\s*)(#.*)$/.exec(line);
+    if (comment) {
+      push(row, comment[1].length, comment[2].length, "comment");
+      return;
+    }
+    if (lang === "dockerfile") {
+      const inst = /^(\s*)([A-Za-z][A-Za-z0-9_]*)(\s|$)/.exec(line);
+      if (inst) push(row, inst[1].length, inst[2].length, "keyword");
+      for (const m of line.matchAll(/(?<![\w-])--?[A-Za-z][\w-]*/g)) push(row, m.index, m[0].length, "attribute");
+      for (const m of line.matchAll(/"[^"]*"/g)) push(row, m.index, m[0].length, "string");
+      for (const m of line.matchAll(/\$\{[^}]*\}|\$[A-Za-z_]\w*/g)) push(row, m.index, m[0].length, "constant");
+    } else {
+      const key = /^(\s*-?\s*)([\w.$-]+)(:)/.exec(line);
+      if (key) push(row, key[1].length, key[2].length, "property");
+      for (const m of line.matchAll(/"[^"]*"/g)) push(row, m.index, m[0].length, "string");
+      for (const m of line.matchAll(/(?<=[:\s])(?:true|false)\b/g)) push(row, m.index, m[0].length, "constant.builtin");
+      for (const m of line.matchAll(/(?<=[:\s])\d+(?:\.\d+)*\b/g)) push(row, m.index, m[0].length, "number");
+    }
+  });
+  return caps;
+}
+
 export async function highlightBlock(code, lang, { semantic = true } = {}) {
   const chars = code.split("\n").map((l) => new Array(l.length).fill(null));
-  for (const c of await tsCaptures(code, lang)) {
+  const mini = MINI_LEXERS.has(lang);
+  for (const c of mini ? miniCaptures(code, lang) : await tsCaptures(code, lang)) {
     const cls = TS_CLASS[c.name];
     if (cls) fill(chars, c.start, c.end, cls);
   }
 
   let tokenCount = 0;
-  if (semantic) {
+  if (semantic && !mini) {
     const tokens = await semanticTokens({ lang, code });
     tokenCount = tokens.length;
     for (const t of tokens) {
-      if (KEEP_SYNTAX_TYPE.has(t.type)) continue;
       let cls = SEM_CLASS[t.type];
       if (t.mods.includes("attribute")) cls = "attr"; // #[derive(...)] 里的 derive
       if (!cls) continue;
       const line = chars[t.line - 1];
       if (!line) continue;
+      // 语法层没上色的位置直接补（查询漏掉的关键字靠这一层兜底）；
+      // 语法层上过的位置只有非关键字 token 才允许覆盖，保住 kw-type / kw-modifier 的区分
+      const keepType = KEEP_SYNTAX_TYPE.has(t.type);
       for (let i = t.col; i < t.col + t.len && i < line.length; i += 1) {
-        if (!KEEP_SYNTAX_CLASS.has(line[i])) line[i] = cls;
+        const cur = line[i];
+        if (cur === null || (!keepType && !KEEP_SYNTAX_CLASS.has(cur))) line[i] = cls;
       }
     }
   }

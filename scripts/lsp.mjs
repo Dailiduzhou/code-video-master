@@ -1,6 +1,6 @@
 // 最小 LSP 客户端：向语言服务器要 semanticTokens。
 //   rust-analyzer（Rust） / clangd（C++） / gopls（Go）
-// 服务器不存在或超时都返回空数组，调用方据此降级到纯 tree-sitter。
+// 服务器不存在、超时、崩溃或消息解析失败都返回空数组，调用方据此降级到纯 tree-sitter。
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,6 +25,7 @@ const EXTRA_TYPES = [
 const SERVER = { rust: "rust-analyzer", cpp: "clangd", go: "gopls" };
 const REL_PATH = { rust: "src/main.rs", cpp: "main.cpp", go: "main.go" };
 const LANGUAGE_ID = { rust: "rust", cpp: "cpp", go: "go" };
+const REQUEST_TIMEOUT_MS = 15000;
 
 // 把代码落成一个临时工程，服务器才有项目上下文
 function makeProject(lang, code) {
@@ -43,32 +44,47 @@ function makeProject(lang, code) {
   return { root: dir, relPath: rel };
 }
 
-export async function semanticTokens({ lang, code, timeoutMs = 60000 }) {
-  const server = SERVER[lang];
-  if (!server) return [];
-
+async function requestTokens({ server, lang, code, timeoutMs }) {
   const { root, relPath } = makeProject(lang, code);
   const proc = spawn(server, [], { cwd: root, stdio: ["pipe", "pipe", "pipe"] });
   const spawned = await new Promise((resolve) => {
     proc.on("error", () => resolve(false));
     proc.on("spawn", () => resolve(true));
   });
-  if (!spawned) {
-    console.error(`[lsp] ${server} 不可用，${lang} 降级为纯 tree-sitter`);
-    return [];
-  }
+  if (!spawned) throw new Error("服务器不可用");
 
   let buf = Buffer.alloc(0);
   const waiters = new Map();
+  let dead = null;
+  const fail = (why) => {
+    dead = new Error(why);
+    for (const [, resolve] of waiters) resolve({ error: dead });
+    waiters.clear();
+  };
+  proc.on("exit", (code) => fail(`进程退出（${code}）`));
+  proc.on("error", (e) => fail(`进程错误（${e.message}）`));
+
   proc.stdout.on("data", (chunk) => {
     buf = Buffer.concat([buf, chunk]);
     for (;;) {
       const idx = buf.indexOf("\r\n\r\n");
       if (idx < 0) return;
-      const len = Number(/Content-Length: (\d+)/i.exec(buf.slice(0, idx).toString())[1]);
+      const header = /Content-Length: (\d+)/i.exec(buf.slice(0, idx).toString());
+      if (!header) {
+        buf = buf.slice(idx + 4);
+        continue;
+      }
+      const len = Number(header[1]);
+      // 消息体可能分片到齐，没收全就等下一块
+      if (buf.length < idx + 4 + len) return;
       const body = buf.slice(idx + 4, idx + 4 + len).toString();
       buf = buf.slice(idx + 4 + len);
-      const msg = JSON.parse(body);
+      let msg;
+      try {
+        msg = JSON.parse(body);
+      } catch {
+        continue;
+      }
       if (msg.id !== undefined && waiters.has(msg.id)) {
         waiters.get(msg.id)(msg);
         waiters.delete(msg.id);
@@ -79,71 +95,94 @@ export async function semanticTokens({ lang, code, timeoutMs = 60000 }) {
 
   let nextId = 1;
   const send = (method, params) => {
+    if (dead) return Promise.resolve({ error: dead });
     const id = nextId++;
     const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params });
     proc.stdin.write(`Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`);
-    return new Promise((resolve) => waiters.set(id, resolve));
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        waiters.delete(id);
+        resolve({ error: new Error(`${method} 超时`) });
+      }, REQUEST_TIMEOUT_MS);
+      waiters.set(id, (msg) => {
+        clearTimeout(timer);
+        resolve(msg);
+      });
+    });
   };
   const notify = (method, params) => {
+    if (dead) return;
     const payload = JSON.stringify({ jsonrpc: "2.0", method, params });
     proc.stdin.write(`Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`);
   };
 
-  const init = await send("initialize", {
-    processId: process.pid,
-    rootUri: `file://${root}`,
-    capabilities: {
-      textDocument: {
-        semanticTokens: {
-          requests: { full: true },
-          tokenTypes: [...TOKEN_TYPES, ...EXTRA_TYPES],
-          tokenModifiers: TOKEN_MODIFIERS,
-          formats: ["relative"],
+  try {
+    const init = await send("initialize", {
+      processId: process.pid,
+      rootUri: `file://${root}`,
+      capabilities: {
+        textDocument: {
+          semanticTokens: {
+            requests: { full: true },
+            tokenTypes: [...TOKEN_TYPES, ...EXTRA_TYPES],
+            tokenModifiers: TOKEN_MODIFIERS,
+            formats: ["relative"],
+          },
         },
       },
-    },
-  });
-  const legend = init.result?.capabilities?.semanticTokensProvider?.legend;
-  if (!legend) {
+    });
+    if (init.error) throw init.error;
+    const legend = init.result?.capabilities?.semanticTokensProvider?.legend;
+    if (!legend) return [];
+
+    notify("initialized", {});
+    const uri = `file://${path.join(root, relPath)}`;
+    notify("textDocument/didOpen", {
+      textDocument: { uri, languageId: LANGUAGE_ID[lang], version: 1, text: code },
+    });
+
+    const deadline = Date.now() + timeoutMs;
+    let data = null;
+    while (Date.now() < deadline) {
+      const res = await send("textDocument/semanticTokens/full", { textDocument: { uri } });
+      if (res.error) throw res.error;
+      if (res.result?.data?.length) {
+        data = res.result.data;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    if (!data) return [];
+
+    // 相对编码 -> 绝对位置（行列都是 UTF-16 码元，和 JS 字符串下标一致）
+    const out = [];
+    let line = 0;
+    let start = 0;
+    for (let i = 0; i < data.length; i += 5) {
+      const [dl, ds, len, typeIdx, modMask] = data.slice(i, i + 5);
+      line += dl;
+      start = dl === 0 ? start + ds : ds;
+      out.push({
+        line: line + 1,
+        col: start,
+        len,
+        type: legend.tokenTypes[typeIdx],
+        mods: legend.tokenModifiers.filter((_, b) => modMask & (1 << b)),
+      });
+    }
+    return out;
+  } finally {
     proc.kill();
+  }
+}
+
+export async function semanticTokens({ lang, code, timeoutMs = 60000 }) {
+  const server = SERVER[lang];
+  if (!server) return [];
+  try {
+    return await requestTokens({ server, lang, code, timeoutMs });
+  } catch (e) {
+    console.error(`[lsp] ${server} 不可用（${e.message}），${lang} 降级为纯 tree-sitter`);
     return [];
   }
-
-  notify("initialized", {});
-  const uri = `file://${path.join(root, relPath)}`;
-  notify("textDocument/didOpen", {
-    textDocument: { uri, languageId: LANGUAGE_ID[lang], version: 1, text: code },
-  });
-
-  const deadline = Date.now() + timeoutMs;
-  let data = null;
-  while (Date.now() < deadline) {
-    const res = await send("textDocument/semanticTokens/full", { textDocument: { uri } });
-    if (res.result?.data?.length) {
-      data = res.result.data;
-      break;
-    }
-    await new Promise((r) => setTimeout(r, 400));
-  }
-  proc.kill();
-  if (!data) return [];
-
-  // 相对编码 -> 绝对位置（行列都是 UTF-16 码元，和 JS 字符串下标一致）
-  const lines = code.split("\n");
-  const out = [];
-  let line = 0;
-  let start = 0;
-  for (let i = 0; i < data.length; i += 5) {
-    const [dl, ds, len, typeIdx, modMask] = data.slice(i, i + 5);
-    line += dl;
-    start = dl === 0 ? start + ds : ds;
-    out.push({
-      line: line + 1,
-      col: start,
-      len,
-      type: legend.tokenTypes[typeIdx],
-      mods: legend.tokenModifiers.filter((_, b) => modMask & (1 << b)),
-    });
-  }
-  return out;
 }
