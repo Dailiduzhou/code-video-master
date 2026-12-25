@@ -5,7 +5,6 @@
   const { style, blocks, tracks } = TL;
   const L = style.layout;
   const T = style.timing;
-  const F = style.focus;
 
   const clamp01 = (x) => Math.max(0, Math.min(1, x));
   const lerp = (a, b, k) => a + (b - a) * k;
@@ -107,21 +106,47 @@
 
   // 卡片：每个代码块一个宿主层，各自淡入淡出（换卡片时旧内容先淡完、新内容再淡入）
   const cardTop0 = L.cardFirstY - L.lineH / 2 - L.cardBox[1];
+  const textUnits = (text) => Array.from(text).reduce((n, ch) => n + (ch.codePointAt(0) <= 0x7f ? 0.6 : 1), 0);
+  const cardAvail = (L.cardBox[2] - L.cardBox[0]) - (L.cardX0 - L.cardBox[0]) - 16;
   const cardPanels = {};
   for (const name of new Set(tracks.card.map((k) => k.block))) {
     const host = el("div", "", card, { position: "absolute", inset: "0", opacity: 0 });
-    cardPanels[name] = { host, ...buildPanel(blocks[name], host, { top0: cardTop0, gutter: false }) };
+    const inner = el("div", "", host, { position: "absolute", inset: "0" });
+    const block = blocks[name];
+    const maxUnits = Math.max(0, ...block.lines.map(textUnits));
+    const fs = maxUnits * L.cardFs > cardAvail ? Math.max(12, cardAvail / (maxUnits * 1.02)) : L.cardFs;
+    host.style.setProperty("--card-fs", `${fs}px`);
+    cardPanels[name] = { host, inner, ...buildPanel(block, inner, { top0: cardTop0, gutter: false }) };
   }
 
-  // 高亮条先建，保证画在终端文字下面
-  const termHl = el("div", "hl", termPanel);
-  el("div", "hl-fill", termHl);
-  el("div", "hl-bar", termHl);
-  const termLines = (TL.terminal?.lines || []).map((text, i) => {
-    const line = el("div", "line", termPanel, { top: `${L.lineH * (i + 1) - L.lineH / 2}px`, opacity: 0 });
-    line.textContent = text;
-    return line;
+  // 每个 terminal 段落一个独立内容组（连续 terminal 段落可切换内容，不残留上一段）
+  const termAvail = L.stageW - L.margin * 2 - (L.termX0 - L.margin) - 18;
+  const groups = TL.terminal?.groups ?? [TL.terminal?.lines ?? []];
+  const termGroups = groups.map((lines) => {
+    const host = el("div", "", termPanel, { position: "absolute", inset: "0", opacity: 0 });
+    const hl = el("div", "hl", host);
+    el("div", "hl-fill", hl);
+    el("div", "hl-bar", hl);
+    const lineNodes = lines.map((text, i) => {
+      const units = textUnits(text);
+      const fontSize = units * L.codeFs > termAvail ? Math.max(14, termAvail / (units * 1.02)) : L.codeFs;
+      const line = el("div", "line", host, {
+        top: `${L.lineH * (i + 1) - L.lineH / 2}px`,
+        opacity: 0,
+        fontSize: `${fontSize}px`,
+      });
+      line.textContent = text;
+      return line;
+    });
+    return { host, hl, lineNodes, lineKeys: [] };
   });
+  const termControls = [];
+  for (const [i, key] of tracks.terminal.entries()) {
+    const k = TL.terminal?.groups ? key : { ...key, group: 0, open: i === 0 };
+    if (k.line !== undefined) termGroups[k.group].lineKeys[k.line] = k;
+    else if (k.highlight !== undefined) termGroups[k.group].highlight = k;
+    else termControls.push(k);
+  }
 
   const subEls = tracks.subtitle.map((s) => {
     const node = el("div", "sub", subtitle);
@@ -175,13 +200,9 @@
     node.style.opacity = s.opacity;
   }
 
-  function scrollAt(t) {
-    let y = 0;
-    for (const k of tracks.scroll) {
-      if (t < k.at) break;
-      y = lerp(k.from, k.to, ease((t - k.at) / k.dur));
-    }
-    return y;
+  function scrollAt(keys, t, block) {
+    const k = keys?.findLast((k) => k.block === block && k.at <= t);
+    return k ? lerp(k.from, k.to, ease((t - k.at) / k.dur)) : 0;
   }
 
   // 浮动卡片：内容按每张卡片自己的 in / out 关键帧取值；框只看 cardBox 轨道（换卡片时框不闪）
@@ -197,8 +218,20 @@
   const ADV = L.codeFs * 0.6; // JetBrains Mono 的字符前进宽度 = 0.6em
 
   function renderAt(t) {
-    // 滚动
-    codeInner.style.top = `${-scrollAt(t)}px`;
+    let termOpen = 0;
+    let activeGroup = -1;
+    for (const k of termControls) {
+      if (t < k.at) break;
+      if (k.open || k.out) {
+        const progress = k.dur ? ease((t - k.at) / k.dur) : 1;
+        termOpen = k.open ? progress : 1 - progress;
+      }
+      if (k.group !== undefined) activeGroup = k.group;
+    }
+    const bottom = lerp(L.panelBottom, L.panelBottomOpen, termOpen);
+    const limit = Math.max(0, L.firstLineY - L.lineH / 2 + blocks.main.lines.length * L.lineH - bottom);
+    codePanel.style.height = `${bottom - L.margin}px`;
+    codeInner.style.top = `${-Math.min(limit, scrollAt(tracks.scroll, t))}px`;
 
     // 主面板高亮 + 内联框
     applyHighlight(main.hl, hlByBlock.main, t, L.firstLineY - L.lineH / 2 - L.margin);
@@ -211,27 +244,30 @@
       node.style.opacity = Math.min(ease((t - k.at) / k.fadeIn), 1 - ease((t - k.until) / k.fadeOut));
     });
 
-    // 终端
-    const termOpen = tracks.terminal.length ? ease((t - tracks.terminal[0].at) / tracks.terminal[0].dur) : 0;
     termPanel.style.transform = `translateY(${(1 - termOpen) * (L.panelBottom - L.panelBottomOpen + 16)}px)`;
-    codePanel.style.height = `${lerp(L.panelBottom - L.margin, L.panelBottomOpen - L.margin, termOpen)}px`;
-    termLines.forEach((node, i) => {
-      const k = tracks.terminal.find((e) => e.line === i);
-      node.style.opacity = k ? ease((t - k.at) / k.dur) : 0;
+    termGroups.forEach((g, gi) => {
+      const visible = gi === activeGroup && termOpen > 0;
+      g.host.style.opacity = visible ? 1 : 0;
+      if (!visible) return;
+      g.lineNodes.forEach((node, i) => {
+        const key = g.lineKeys[i];
+        node.style.opacity = key ? ease((t - key.at) / key.dur) : 0;
+      });
+      const hk = g.highlight;
+      if (hk) {
+        g.hl.style.top = `${L.lineH * hk.highlight - L.lineH / 2}px`;
+        g.hl.style.height = `${L.lineH}px`;
+        g.hl.style.opacity = ease((t - hk.at) / hk.dur);
+      } else {
+        g.hl.style.opacity = 0;
+      }
     });
-    const termHlKey = tracks.terminal.find((e) => e.highlight !== undefined);
-    if (termHlKey) {
-      termHl.style.top = `${L.lineH * termHlKey.highlight - L.lineH / 2}px`;
-      termHl.style.height = `${L.lineH}px`;
-      termHl.style.opacity = ease((t - termHlKey.at) / termHlKey.dur);
-    } else {
-      termHl.style.opacity = 0;
-    }
 
     // 浮动卡片
     const k = trackOpacity(tracks.cardBox || [], t);
     for (const [name, p] of Object.entries(cardPanels)) {
       p.host.style.opacity = trackOpacity(tracks.card, t, name);
+      p.inner.style.transform = `translateY(${-scrollAt(tracks.cardScroll, t, name)}px)`;
       applyHighlight(p.hl, hlByBlock[name], t, cardTop0);
     }
     scene.style.filter = k > 0 ? `blur(${T.blur * k}px) brightness(${lerp(1, 0.72, k)})` : "none";

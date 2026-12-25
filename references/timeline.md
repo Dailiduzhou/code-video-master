@@ -63,9 +63,10 @@ segments:
 | 轨道 | 关键帧 | 语义 |
 |---|---|---|
 | `scroll` | `{at, from, to, dur, ease}` | 代码面板滚动量（逻辑像素） |
+| `cardScroll` | `{block, at, from, to, dur, ease}` | 每张卡片独立的滚动量（逻辑像素） |
 | `highlight` | `{block, at, from, to, fadeIn}` / `{block, at, from, to, morph}` / `{block, at, fadeOut}` | 某个代码块的高亮色带 |
 | `inline` | `{block, at, until, line, col, len, fadeIn, fadeOut}` | 内联高亮框 |
-| `terminal` | `{at, dur}`（面板滑入）/ `{at, line, dur}`（某行出现）/ `{at, highlight, dur}` | 终端面板 |
+| `terminal` | `{at, dur, open/out}` / `{at, group}` / `{at, group, line, dur}` / `{at, group, highlight, dur}` | 面板滑入滑出、切换 `terminal.groups` 内容、逐行显示与高亮 |
 | `card` | `{at, dur, block}` / `{at, dur, block, out}` | 某张卡片的内容淡入 / 淡出（背景同时模糊压暗） |
 | `cardBox` | `{at, dur}` / `{at, dur, out}` | 卡片框淡入 / 淡出；连续多张卡片只算一次出现 |
 | `subtitle` | `{id, from, to, text, plain, chips, say}` | 字幕（`text` 带 `{}` 标记，`plain` 去掉标记，`say` 送 TTS） |
@@ -84,17 +85,9 @@ segments:
 
 ## 聚焦滚动
 
-聚焦区间的中心要落在视频**中间 50% 带**（y 180–540）内：
+主面板把聚焦区间尽量移到 `focus.centerY`，卡片按自身高度居中。滚动不越过内容首尾；终端滑入滑出时，主面板按实际可见高度限制滚动量。
 
-- 已经在带内 → 不滚
-- 低于带 → 滚到带的下沿
-- 高于带 → 本该往下滚，但内容已经顶到头，保持 0
-
-滚动量是聚焦区间的**纯函数**（`focusScroll()`），不是状态。所有过渡统一用 easeInOutSine，
-时长 = 距离 × 0.37 s / 42 px——这两个数是照原片逐帧实测出来的（一次 1 行 42px 的滚动约 0.37 s，
-速度先升后降）。
-
-生成关键帧时 `from` 取**上一段过渡在该时刻的实际值**（`evalScroll`），避免上一段没走完就起跳。
+首帧和卡片入场时可直接定位。后续滚动从当前实际位置开始，使用 easeInOutSine，时长为距离 × `focus.secPerPx`（默认 0.37 秒 / 42 px），限制在 0.15–0.65 秒。终端收起时的边界调整跟随面板动画。
 
 ## 帧对齐
 

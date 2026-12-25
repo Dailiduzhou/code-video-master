@@ -24,8 +24,9 @@ if (meta.frames !== Math.round(meta.duration * meta.fps)) {
 // 轨道时间
 for (const [name, list] of Object.entries(tracks)) {
   list.forEach((k, i) => {
-    for (const field of ["at", "until", "from", "to"]) {
-      if (k[field] !== undefined && (name !== "scroll" || field === "at")) checkTime(`${name}[${i}].${field}`, k[field]);
+    const fields = name === "subtitle" ? ["from", "to"] : ["at", "until"];
+    for (const field of fields) {
+      if (k[field] !== undefined) checkTime(`${name}[${i}].${field}`, k[field]);
     }
   });
 }
@@ -43,10 +44,12 @@ for (const [i, k] of tracks.highlight.entries()) {
 }
 
 // 滚动越界
-tracks.scroll.forEach((k, i) => {
-  if (k.from < 0 || k.to < 0) errors.push(`scroll[${i}]: 滚动量出现负值`);
-  if (k.to > 100000) warnings.push(`scroll[${i}]: 滚动量 ${k.to} 过大，检查聚焦规则`);
-});
+for (const name of ["scroll", "cardScroll"]) {
+  (tracks[name] || []).forEach((k, i) => {
+    if (k.from < 0 || k.to < 0) errors.push(`${name}[${i}]: 滚动量出现负值`);
+    if (k.to > 100000) warnings.push(`${name}[${i}]: 滚动量 ${k.to} 过大，检查聚焦规则`);
+  });
+}
 
 // 内联框越界
 tracks.inline.forEach((k, i) => {

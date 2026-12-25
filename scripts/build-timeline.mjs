@@ -4,7 +4,7 @@
 //
 // 时间轴是渲染器和 TTS 的共同契约：渲染器逐帧采样轨道，TTS 用 subtitles.srt / subtitle 轨道。
 // 所有轨道时间都对齐到 1/fps 帧栅格。
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 // ---- 风格与版式（逻辑像素 1280×720，渲染时按 scale 放大）-----------------
@@ -35,8 +35,7 @@ export const STYLE = {
     chipFs: 26, chipH: 42, chipPadX: 10, chipGap: 5,
     boxPad: 5,
   },
-  // 聚焦滚动：聚焦中心落在中间 50% 带外才滚，滚到最近的带边
-  focus: { centerY: 360, bandHalf: 180, ease: "easeInOutSine", secPerPx: 0.37 / 42 },
+  focus: { centerY: 360, ease: "easeInOutSine", secPerPx: 0.37 / 42 },
   // 动画时长（秒）
   timing: { fadeIn: 0.4, fadeOut: 0.3, morph: 0.4, termSlide: 0.8, termLine: 0.3, cardFade: 0.8, blur: 11, subIn: 0.2, subOut: 0.1 },
 };
@@ -58,26 +57,45 @@ function deepMerge(base, override) {
   return out;
 }
 
-// 聚焦区间（1 起始行号）→ 让它的中心落在中间 50% 带内所需的滚动量（逻辑像素）
-export function focusScroll(from, to, style = STYLE) {
+export function focusScroll(from, to, style = STYLE, centerY = style.focus.centerY) {
   const { firstLineY, lineH } = style.layout;
-  const { centerY, bandHalf } = style.focus;
-  const center = firstLineY + ((from - 1) + (to - 1)) / 2 * lineH;
-  if (center > centerY + bandHalf) return center - (centerY + bandHalf);
-  if (center < centerY - bandHalf) return Math.max(0, center - (centerY - bandHalf));
-  return 0;
+  return firstLineY + ((from + to) / 2 - 1) * lineH - centerY;
+}
+
+function maxScroll(lineCount, { firstLineY, lineH }, panelBottom) {
+  return Math.max(0, firstLineY - lineH / 2 + lineCount * lineH - panelBottom);
+}
+
+function boundedScroll(from, to, lineCount, style, panelBottom) {
+  const { lineH, margin } = style.layout;
+  const spanHalf = ((to - from + 1) * lineH) / 2;
+  const centerY = Math.max(margin + spanHalf, Math.min(style.focus.centerY, panelBottom - spanHalf));
+  const target = focusScroll(from, to, style, centerY);
+  return Math.max(0, Math.min(target, maxScroll(lineCount, style.layout, panelBottom)));
+}
+
+// 卡片代码块内部的滚动：卡片有自己的布局坐标
+function boundedCardScroll(from, to, lineCount, style) {
+  const { cardBox, cardFirstY, lineH } = style.layout;
+  const cardH = cardBox[3] - cardBox[1];
+  const cardTop0 = cardFirstY - lineH / 2 - cardBox[1];
+  const contentBottom = cardTop0 + lineCount * lineH;
+  const maxScroll = Math.max(0, contentBottom - cardH);
+  const centerRel = (cardFirstY - cardBox[1]) + ((from - 1) + (to - 1)) / 2 * lineH;
+  const raw = centerRel - cardH / 2;
+  return Math.max(0, Math.min(raw, maxScroll));
 }
 
 const sine = (x) => (1 - Math.cos(Math.PI * Math.max(0, Math.min(1, x)))) / 2;
 
-// 滚动轨道在 t 时刻的值（生成新关键帧时用，避免上一段还没走完就起跳）
-function evalScroll(keys, t) {
-  let y = 0;
-  for (const k of keys) {
-    if (t < k.at) break;
-    y = k.from + (k.to - k.from) * sine((t - k.at) / k.dur);
-  }
-  return y;
+function addScroll(keys, at, to, focus, { block, instant, duration } = {}) {
+  const prev = keys.findLast((k) => k.block === block && k.at <= at);
+  if (!prev && to === 0) return;
+  if (!instant && prev?.to === to) return;
+  let from = instant ? to : 0;
+  if (!instant && prev) from = prev.from + (prev.to - prev.from) * sine((at - prev.at) / prev.dur);
+  const dur = duration ?? Math.min(0.65, Math.max(0.15, Math.abs(to - from) * focus.secPerPx));
+  keys.push({ block, at, from, to, dur, ease: focus.ease });
 }
 
 function parseChips(text) {
@@ -125,16 +143,16 @@ export function buildTimeline({ script, highlight, durations = {} }) {
   const blocks = highlight.blocks;
   const style = deepMerge(STYLE, script.style);
 
-  const tracks = { scroll: [], highlight: [], inline: [], terminal: [], card: [], cardBox: [], subtitle: [] };
-  const terminalLines = [];
+  const tracks = { scroll: [], cardScroll: [], highlight: [], inline: [], terminal: [], card: [], cardBox: [], subtitle: [] };
+  const terminalGroups = [];
   const active = new Map(); // block -> 当前是否还有高亮
   let cardShown = null; // 当前显示的卡片代码块
   let cardRun = false; // 卡片框是否已经淡入（连续多张卡片算一次出现）
-  let scroll = 0;
+  let terminalOpen = null;
   let t = 0;
   const problems = [];
 
-  for (const seg of script.segments || []) {
+  for (const [index, seg] of (script.segments || []).entries()) {
     const rawDur = durations[seg.id] ?? seg.duration;
     if (rawDur === undefined) {
       throw new Error(
@@ -156,7 +174,7 @@ export function buildTimeline({ script, highlight, durations = {} }) {
     });
 
     // ---- 聚焦 → 高亮关键帧 + 滚动 ----
-    const blockName = seg.card?.block ? FOCUS_BLOCK : FOCUS_BLOCK;
+    const blockName = FOCUS_BLOCK;
     const steps = normalizeFocus(seg.focus);
     for (const step of steps) {
       const at = snap(start + step.at, fps);
@@ -173,22 +191,11 @@ export function buildTimeline({ script, highlight, durations = {} }) {
       });
       active.set(blockName, true);
 
-      const target = focusScroll(step.from, step.to, style);
-      const from = evalScroll(tracks.scroll, at);
-      const dist = Math.abs(target - from);
-      if (dist >= 0.5) {
-        tracks.scroll.push({
-          at,
-          from,
-          to: target,
-          dur: dist * style.focus.secPerPx,
-          ease: style.focus.ease,
-        });
-      }
-      scroll = target;
+      const panelBottom = seg.terminal ? style.layout.panelBottomOpen : style.layout.panelBottom;
+      const target = boundedScroll(step.from, step.to, block.lines.length, style, panelBottom);
+      addScroll(tracks.scroll, at, target, style.focus, { instant: at === 0 });
     }
 
-    // 卡片场景：卡片自己的高亮不参与滚动
     if (seg.card) {
       const cardBlock = seg.card.block;
       if (!blocks[cardBlock]) throw new Error(`段落 ${seg.id}: 卡片代码块 ${cardBlock} 不存在`);
@@ -197,19 +204,24 @@ export function buildTimeline({ script, highlight, durations = {} }) {
         tracks.cardBox.push({ at: start, dur: style.timing.cardFade });
         cardRun = true;
       }
-      if (cardShown !== cardBlock) {
+      const entering = cardShown !== cardBlock;
+      if (entering) {
         tracks.card.push({ at: start, dur: style.timing.cardFade, block: cardBlock });
         cardShown = cardBlock;
       }
       for (const step of normalizeFocus(seg.card.focus)) {
+        const at = snap(start + step.at, fps);
         tracks.highlight.push({
           block: cardBlock,
-          at: snap(start + step.at, fps),
+          at,
           from: step.from,
           to: step.to,
           [active.get(cardBlock) ? "morph" : "fadeIn"]: style.timing.fadeIn,
         });
         active.set(cardBlock, true);
+
+        const target = boundedCardScroll(step.from, step.to, blocks[cardBlock].lines.length, style);
+        addScroll(tracks.cardScroll, at, target, style.focus, { block: cardBlock, instant: entering && at === start });
       }
     }
 
@@ -231,21 +243,39 @@ export function buildTimeline({ script, highlight, durations = {} }) {
     // ---- 终端 ----
     if (seg.terminal) {
       const term = seg.terminal;
-      if (!tracks.terminal.length) tracks.terminal.push({ at: start, dur: style.timing.termSlide });
-      terminalLines.push(...(term.lines || []));
+      const group = terminalGroups.length;
+      terminalGroups.push(term.lines || []);
+      if (!terminalOpen) {
+        terminalOpen = { at: start, dur: style.timing.termSlide, open: true };
+        tracks.terminal.push(terminalOpen);
+      }
+      tracks.terminal.push({ at: start, group });
       (term.lines || []).forEach((_, i) => {
         const rel = term.reveal?.[i] ?? (i + 1) * style.timing.termLine;
-        tracks.terminal.push({ at: snap(start + rel, fps), line: i, dur: style.timing.termLine });
+        tracks.terminal.push({ at: snap(start + rel, fps), line: i, group, dur: style.timing.termLine });
       });
       if (term.highlight !== undefined) {
         const lastReveal = term.reveal?.at(-1) ?? (term.lines?.length ?? 1) * style.timing.termLine;
         const rel = term.highlightAt ?? lastReveal + 0.4;
-        tracks.terminal.push({ at: snap(start + rel, fps), highlight: term.highlight, dur: style.timing.fadeIn });
+        tracks.terminal.push({ at: snap(start + rel, fps), highlight: term.highlight, group, dur: style.timing.fadeIn });
       }
     }
 
     // ---- 段落结束时收起没有后续的高亮；卡片同理换下 ----
-    const next = script.segments[script.segments.indexOf(seg) + 1];
+    const next = script.segments[index + 1];
+    if (terminalOpen && next && !next.terminal) {
+      const closeAt = snap(Math.max(end - style.timing.termSlide, (terminalOpen.at + end) / 2), fps);
+      terminalOpen.dur = Math.min(terminalOpen.dur, closeAt - terminalOpen.at);
+      tracks.terminal.push({ at: closeAt, dur: end - closeAt, out: true });
+      terminalOpen = null;
+
+      const last = tracks.scroll.at(-1);
+      const limit = maxScroll(blocks.main.lines.length, style.layout, style.layout.panelBottom);
+      if (last && last.to > limit) {
+        const at = Math.max(closeAt, last.at);
+        addScroll(tracks.scroll, at, limit, style.focus, { duration: Math.max(1 / fps, end - at) });
+      }
+    }
     for (const [name] of active) {
       // 主面板的高亮跟着下一段的 focus 走；卡片的高亮只跟着同一张卡片走
       const continues = next && (name === FOCUS_BLOCK ? normalizeFocus(next.focus).length > 0 : next.card?.block === name);
@@ -269,6 +299,7 @@ export function buildTimeline({ script, highlight, durations = {} }) {
     t = end;
   }
 
+  tracks.terminal.sort((a, b) => a.at - b.at);
   const duration = snap(t, fps);
   return {
     meta: {
@@ -280,7 +311,7 @@ export function buildTimeline({ script, highlight, durations = {} }) {
       duration,
     },
     style,
-    terminal: { lines: terminalLines },
+    terminal: { groups: terminalGroups },
     blocks: Object.fromEntries(
       Object.entries(blocks).map(([name, b]) => [name, { lang: b.lang, lines: b.lines, segments: b.segments }]),
     ),
