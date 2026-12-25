@@ -156,6 +156,11 @@
   (field_expression
     (field_identifier) @function.method.call))
 
+(call_expression
+  function: (field_expression
+    field: (template_method
+      name: (field_identifier) @function.method)))
+
 ; constructors
 ((function_declarator
   (qualified_identifier

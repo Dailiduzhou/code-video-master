@@ -34,17 +34,20 @@
 | `kw` | `#5cb39b` | 关键字（`impl` `let` `for` `if` `where`） |
 | `kw-type` | `#6cb6ff` | 类型关键字（`struct` `enum` `trait` `type` `union`） |
 | `kw-modifier` | `#d3869b` | 修饰符（`pub` `mut` `const` `static` `ref` `dyn`） |
+| `kw-import` `kw-coroutine` `kw-directive` | `#5cb39b` | 导入、协程、指令 |
 | `kw-exception` | `#e06c75` | `try` `panic!` `assert!` |
 | `type` `module` `namespace` | `#d0a983` | 类型标识符、模块、命名空间 |
 | `type-builtin` | `#56a2a0` | 内建类型（`usize` `str` `char`） |
 | `fn` | `#9dc088` | 函数 / 方法 |
-| `field` `const` `label` | `#e5c07b` | 字段、常量、标签 |
-| `var` `param` | `#c8ccd4` | 局部变量、参数 |
+| `field` `label` | `#f0a45d` | 字段、标签 |
+| `const` | `#4fc1ff` | 常量 |
+| `id` `var` | `#c8ccd4` | 未着色代码的默认文字、变量 |
+| `param` | `#a7b3c2` | 参数 |
 | `self` | `#e06c75` | `self` |
 | `lifetime` | `#c792ea` | 生命周期 `'a` |
 | `macro` | `#56a2a0` | 宏 |
 | `attr` | `#d3869b` | 属性 / 注解 |
-| `str` | `#9dc088` | 字符串 |
+| `str` | `#b4a7e8` | 字符串 |
 | `num` | `#56a2a0` | 数字 |
 | `com` | `#7c8086` | 注释 |
 | `pun` `op` | `#9aa1ab` | 标点、运算符 |
@@ -59,6 +62,7 @@
 
 ## 字幕
 
+- `style.layout.subY` 指定 `#subtitle` 的垂直中心。内联框与字幕水平相交时，模板按该中心和字幕高度计算安全底边，必要时上移代码避让。
 - 底框：`rgba(255,255,255,0.08)` + 圆角 8px + `backdrop-filter: blur(12px)`（硬边圆角 + 毛玻璃）
 - chip：`rgba(255,255,255,0.10)` + 文字 `#43dafa`，**必须显式 `line-height: 26px; padding: 8px 10px`**，
   否则会继承字幕的 `line-height: 57px` 再加 padding，chip 高 66px 直接溢出底框
@@ -71,7 +75,7 @@
 `termSlide 0.8` / `termLine 0.3`、`cardFade 0.8`、`blur 11`（卡片背景高斯模糊半径）、
 `subIn 0.2` / `subOut 0.1`。
 
-全片统一用 **easeInOutSine**（`STYLE.focus.ease`）——这条曲线是照原片逐帧实测出来的。
+`style.focus.ease` 控制主面板和卡片的聚焦滚动，支持 `easeInOutSine`（默认）、`easeInOutCubic`、`easeOutCubic`、`linear`。其他名称会导致构建失败。淡入淡出和色带变形仍使用 `easeInOutSine`。
 
 ## 单个工程覆盖（`script.yaml` 的 `style:`）
 

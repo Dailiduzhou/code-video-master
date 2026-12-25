@@ -2,12 +2,12 @@ import { expect, test } from "bun:test";
 import { buildTimeline } from "../scripts/build-timeline.mjs";
 import { checkLayout, closePage, openPage } from "../scripts/scene-page.mjs";
 
-function timeline(lines, segments) {
+function timeline(lines, segments, style = {}) {
   const main = { lines, segments: lines.map((line) => [[0, 2, "kw"], [2, line.length, "str"]]) };
   return buildTimeline({
     highlight: { blocks: { main } },
     script: {
-      style: { layout: { tabSize: 8 } },
+      style: { ...style, layout: { tabSize: 8, ...style.layout } },
       segments: segments.map((s, i) => ({ id: `s${i}`, duration: 2, text: "检查 {inline} 的位置", ...s })),
     },
   });
@@ -37,7 +37,7 @@ test("跨着色节点和 Tab 的选区跟随横滚，行号固定，倒序取帧
     expect(start.x).toBeGreaterThan(mid.x);
     expect(mid.x).toBeGreaterThan(end.x);
     expect(end.gutter).toBe(start.gutter);
-    expect(end.right).toBeLessThanOrEqual(1272);
+    expect(end.right).toBeLessThanOrEqual(tl.style.layout.stageW - tl.style.layout.margin);
     expect(reset).toEqual(start);
     expect(seek).toEqual(end);
     await handle.page.addStyleTag({ content: ".inline { margin-left: 8px }" });
@@ -50,10 +50,11 @@ test("跨着色节点和 Tab 的选区跟随横滚，行号固定，倒序取帧
 
 test("末行选区避开字幕，终端长行保持原字号并整条高亮", async () => {
   const lines = [...Array(20).fill("//"), " ".repeat(25) + "bottom()"];
-  const handle = await openPage(timeline(lines, [
+  const tl = timeline(lines, [
     { inline: "bottom()" },
     { terminal: { lines: ["$ run", "x".repeat(100), "done"], highlight: 2 } },
-  ]));
+  ]);
+  const handle = await openPage(tl);
   try {
     const metrics = await handle.page.evaluate(() => {
       window.renderAt(1);
@@ -64,7 +65,8 @@ test("末行选区避开字幕，终端长行保持原字号并整条高亮", as
       const hl = document.querySelector("#termPanel .hl").getBoundingClientRect();
       return [bottom < top, getComputedStyle(line).fontSize, line.offsetHeight, hl.height, hl.top === line.getBoundingClientRect().top];
     });
-    expect(metrics).toEqual([true, "27.75px", 84, 84, true]);
+    const { codeFs, lineH } = tl.style.layout;
+    expect(metrics).toEqual([true, `${codeFs}px`, 2 * lineH, 2 * lineH, true]);
   } finally {
     await closePage(handle);
   }
@@ -77,4 +79,68 @@ test("实际排版拒绝超宽字幕、超宽选区和不可见的内联框", as
   await expect(checkLayout(timeline([text], [{ inline: text }]))).rejects.toThrow("内联框宽");
   const hidden = timeline([...Array(30).fill("//"), "target"], [{ focus: { from: 1 }, inline: "target" }]);
   await expect(checkLayout(hidden)).rejects.toThrow("超出可见区域");
+}, 15000);
+
+test("终端先滑入时等纵滚完成再检查，延迟聚焦不能掩盖初始裁剪", async () => {
+  const lines = [...Array(30).fill("//"), "target"];
+  const tl = timeline(lines, [{}, { terminal: { lines: ["ok"] }, inline: "target" }], {
+    timing: { termSlide: 0.2 },
+  });
+  expect(tl.tracks.scroll[0].dur).toBeGreaterThan(tl.tracks.terminal[0].dur);
+  await checkLayout(tl);
+  const delayed = timeline(lines, [{ focus: { at: 0.8, from: 31 }, inline: "target" }]);
+  await expect(checkLayout(delayed)).rejects.toThrow(/inline.*超出可见区域/);
+}, 15000);
+
+test("字幕中心跟随 subY，线性滚动在四分之一处走过四分之一距离", async () => {
+  const tl = timeline(Array(50).fill("code"), [{ focus: { from: 25, at: 0.5 } }], {
+    layout: { subY: 580 }, focus: { ease: "linear" },
+  });
+  const handle = await openPage(tl);
+  try {
+    const [key] = tl.tracks.scroll;
+    const metrics = await handle.page.evaluate((t) => {
+      window.renderAt(t);
+      const sub = document.querySelector("#subtitle").getBoundingClientRect();
+      return {
+        center: sub.top + sub.height / 2,
+        scroll: -parseFloat(getComputedStyle(document.querySelector("#codeInner")).top),
+      };
+    }, key.at + key.dur / 4);
+    expect(metrics.center).toBe(tl.style.layout.subY);
+    expect(metrics.scroll).toBeCloseTo(key.from + (key.to - key.from) / 4, 1);
+  } finally {
+    await closePage(handle);
+  }
+}, 15000);
+
+test("非法 palette 键和 token 类名不注入样式或属性，未着色代码继承 --id", async () => {
+  const key = "bad {} #stage { --injected: yes } .bad";
+  const tl = timeline(["plain text"], [{}], { palette: { [key]: "red" } });
+  tl.blocks.main.segments = [[[0, 5, 'kw" data-injected="yes']]];
+  const handle = await openPage(tl);
+  try {
+    const result = await handle.page.evaluate(() => {
+      const code = document.querySelector("#codeInner .line .code");
+      const probe = document.createElement("span");
+      probe.style.color = "var(--id)";
+      document.body.appendChild(probe);
+      return {
+        text: code.textContent,
+        children: code.childElementCount,
+        injected: !!document.querySelector("[data-injected]"),
+        css: getComputedStyle(document.querySelector("#stage")).getPropertyValue("--injected"),
+        color: getComputedStyle(code).color,
+        id: getComputedStyle(probe).color,
+      };
+    });
+    expect(result.text).toBe("plain text");
+    expect(result.children).toBe(0);
+    expect(result.injected).toBe(false);
+    expect(result.css).toBe("");
+    expect(result.color).toBe(result.id);
+    expect(result.color).not.toBe("rgb(0, 0, 0)");
+  } finally {
+    await closePage(handle);
+  }
 }, 15000);

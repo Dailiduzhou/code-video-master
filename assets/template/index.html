@@ -42,7 +42,7 @@ html, body { margin: 0; padding: 0; background: #1e222a; }
   white-space: pre;
   tab-size: var(--tab-size);
   font-variant-ligatures: none;
-  color: var(--id);
+  color: var(--id, var(--var, #c8ccd4));
 }
 .gut { width: calc(var(--gutter-right) - var(--margin)); text-align: right; color: var(--gut); flex: none; }
 #codeInner .line { right: 0; }
@@ -114,7 +114,7 @@ html, body { margin: 0; padding: 0; background: #1e222a; }
   position: absolute;
   left: 0;
   right: 0;
-  bottom: var(--margin);
+  top: calc(var(--sub-y) - var(--sub-h) / 2);
   height: var(--sub-h);
 }
 .sub {

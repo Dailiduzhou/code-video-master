@@ -1,17 +1,17 @@
 package main
 
 import (
-\t"fmt"
-\t"time"
+	"fmt"
+	"time"
 )
 
 func main() {
-\tstart := time.Now()
-\tdefer fmt.Println(
-\t\t"cost(ms):",
-\t\ttime.Since(start).Milliseconds(),
-\t)
+	start := time.Now()
+	defer fmt.Println(
+		"cost(ms):",
+		time.Since(start).Milliseconds(),
+	)
 
-\ttime.Sleep(100 * time.Millisecond)
-\tfmt.Println("done")
+	time.Sleep(100 * time.Millisecond)
+	fmt.Println("done")
 }

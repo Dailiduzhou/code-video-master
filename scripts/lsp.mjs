@@ -2,7 +2,7 @@
 //   rust-analyzer（Rust） / clangd（C++） / gopls（Go）
 // 服务器不存在、超时、崩溃或消息解析失败都返回空数组，调用方据此降级到纯 tree-sitter。
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -28,10 +28,8 @@ const LANGUAGE_ID = { rust: "rust", cpp: "cpp", go: "go" };
 const REQUEST_TIMEOUT_MS = 15000;
 
 // 把代码落成一个临时工程，服务器才有项目上下文
-function makeProject(lang, code) {
-  const dir = mkdtempSync(path.join(tmpdir(), "cvm-"));
+function makeProject(dir, lang, code) {
   if (lang === "rust") {
-    mkdirSync(path.join(dir, "src"));
     writeFileSync(
       path.join(dir, "Cargo.toml"),
       '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n',
@@ -41,28 +39,39 @@ function makeProject(lang, code) {
   if (!rel) throw new Error(`没有 ${lang} 的工程模板`);
   if (rel.includes("/")) mkdirSync(path.join(dir, path.dirname(rel)), { recursive: true });
   writeFileSync(path.join(dir, rel), code);
-  return { root: dir, relPath: rel };
+  return rel;
 }
 
-async function requestTokens({ server, lang, code, timeoutMs }) {
-  const { root, relPath } = makeProject(lang, code);
-  const proc = spawn(server, [], { cwd: root, stdio: ["pipe", "pipe", "pipe"] });
-  const spawned = await new Promise((resolve) => {
-    proc.on("error", () => resolve(false));
-    proc.on("spawn", () => resolve(true));
-  });
-  if (!spawned) throw new Error("服务器不可用");
-
+function createClient(proc, deadline) {
   let buf = Buffer.alloc(0);
   const waiters = new Map();
   let dead = null;
-  const fail = (why) => {
-    dead = new Error(why);
-    for (const [, resolve] of waiters) resolve({ error: dead });
+  const fail = (error) => {
+    if (dead) return;
+    dead = error;
+    for (const resolve of waiters.values()) resolve({ error: dead });
     waiters.clear();
   };
-  proc.on("exit", (code) => fail(`进程退出（${code}）`));
-  proc.on("error", (e) => fail(`进程错误（${e.message}）`));
+  proc.on("error", fail);
+  proc.once("close", (code) => fail(new Error(`进程退出（${code}）`)));
+  for (const stream of [proc.stdin, proc.stdout, proc.stderr]) stream.on("error", fail);
+  proc.stdout.once("end", () => fail(new Error("语言服务器输出流已关闭")));
+
+  const write = (message) => {
+    if (dead || proc.stdin.destroyed || !proc.stdin.writable) {
+      // Bun 在 spawn 失败时先返回关闭的管道，下一轮才发出 ENOENT。
+      if (!dead) setImmediate(() => fail(new Error("语言服务器输入流已关闭")));
+      return;
+    }
+    try {
+      const payload = JSON.stringify({ jsonrpc: "2.0", ...message });
+      proc.stdin.write(`Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`, (err) => {
+        if (err) fail(err);
+      });
+    } catch (err) {
+      fail(err);
+    }
+  };
 
   proc.stdout.on("data", (chunk) => {
     buf = Buffer.concat([buf, chunk]);
@@ -85,8 +94,12 @@ async function requestTokens({ server, lang, code, timeoutMs }) {
       } catch {
         continue;
       }
-      if (msg.id !== undefined && waiters.has(msg.id)) {
-        waiters.get(msg.id)(msg);
+      if (!msg || typeof msg !== "object" || msg.id === undefined) continue;
+      // 客户端和服务端各自分配请求 ID，两边可能同时使用同一个数字。
+      if (msg.method !== undefined) {
+        write({ id: msg.id, error: { code: -32601, message: "Method not supported" } });
+      } else if ("result" in msg || "error" in msg) {
+        waiters.get(msg.id)?.(msg);
         waiters.delete(msg.id);
       }
     }
@@ -96,27 +109,54 @@ async function requestTokens({ server, lang, code, timeoutMs }) {
   let nextId = 1;
   const send = (method, params) => {
     if (dead) return Promise.resolve({ error: dead });
+    const remaining = deadline - Date.now();
+    const timeout = () => ({ error: new Error(`${method} 超时`) });
+    if (remaining <= 0) return Promise.resolve(timeout());
     const id = nextId++;
-    const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params });
-    proc.stdin.write(`Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         waiters.delete(id);
-        resolve({ error: new Error(`${method} 超时`) });
-      }, REQUEST_TIMEOUT_MS);
+        resolve(timeout());
+      }, Math.min(REQUEST_TIMEOUT_MS, remaining));
       waiters.set(id, (msg) => {
         clearTimeout(timer);
         resolve(msg);
       });
+      write({ id, method, params });
     });
   };
-  const notify = (method, params) => {
-    if (dead) return;
-    const payload = JSON.stringify({ jsonrpc: "2.0", method, params });
-    proc.stdin.write(`Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`);
-  };
+  return { send, notify: (method, params) => write({ method, params }) };
+}
 
+async function stopServer(proc, closed) {
+  for (const [signal, delay] of [["SIGTERM", 1500], ["SIGKILL", 500]]) {
+    try {
+      proc.kill(signal);
+    } catch {
+      // 进程可能已经退出，仍等 close 确认管道已关闭。
+    }
+    let timer;
+    try {
+      const timeout = new Promise((resolve) => { timer = setTimeout(resolve, delay, false); });
+      if (await Promise.race([closed, timeout])) return;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export async function requestTokens({ server, lang, code, timeoutMs = 60000, spawnFn = spawn }) {
+  const deadline = Date.now() + timeoutMs;
+  let root, proc, closed;
   try {
+    root = mkdtempSync(path.join(tmpdir(), "cvm-"));
+    const relPath = makeProject(root, lang, code);
+    proc = spawnFn(server, [], { cwd: root, stdio: ["pipe", "pipe", "pipe"] });
+    closed = new Promise((resolve) => proc.once("close", () => {
+      proc = null;
+      resolve(true);
+    }));
+    const { send, notify } = createClient(proc, deadline);
     const init = await send("initialize", {
       processId: process.pid,
       rootUri: `file://${root}`,
@@ -141,7 +181,6 @@ async function requestTokens({ server, lang, code, timeoutMs }) {
       textDocument: { uri, languageId: LANGUAGE_ID[lang], version: 1, text: code },
     });
 
-    const deadline = Date.now() + timeoutMs;
     let data = null;
     while (Date.now() < deadline) {
       const res = await send("textDocument/semanticTokens/full", { textDocument: { uri } });
@@ -150,7 +189,7 @@ async function requestTokens({ server, lang, code, timeoutMs }) {
         data = res.result.data;
         break;
       }
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) => setTimeout(r, Math.min(400, Math.max(0, deadline - Date.now()))));
     }
     if (!data) return [];
 
@@ -172,7 +211,11 @@ async function requestTokens({ server, lang, code, timeoutMs }) {
     }
     return out;
   } finally {
-    proc.kill();
+    try {
+      if (proc) await stopServer(proc, closed);
+    } finally {
+      if (root) rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+    }
   }
 }
 

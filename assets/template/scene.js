@@ -8,14 +8,25 @@
 
   const clamp01 = (x) => Math.max(0, Math.min(1, x));
   const lerp = (a, b, k) => a + (b - a) * k;
-  // 全片统一用 easeInOutSine（滚动曲线是照原片逐帧实测出来的）
-  const ease = (x) => (1 - Math.cos(Math.PI * clamp01(x))) / 2;
+  // 与 scripts/build-timeline.mjs 的曲线保持一致。
+  const EASING = {
+    easeInOutSine: (x) => (1 - Math.cos(Math.PI * x)) / 2,
+    easeInOutCubic: (x) => x < 0.5 ? 4 * x ** 3 : 1 - (-2 * x + 2) ** 3 / 2,
+    easeOutCubic: (x) => 1 - (1 - x) ** 3,
+    linear: (x) => x,
+  };
+  const easeByName = (name) => Object.hasOwn(EASING, name) ? EASING[name] : EASING.easeInOutSine;
+  const progress = (elapsed, dur) => dur > 0 ? clamp01(elapsed / dur) : Number(elapsed >= 0);
+  const fade = (elapsed, dur) => EASING.easeInOutSine(progress(elapsed, dur));
+  const validClass = (name) => typeof name === "string" && /^[a-zA-Z][a-zA-Z0-9-]*$/.test(name);
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
   // ---- 样式变量 -----------------------------------------------------------
   const root = document.documentElement.style;
   const px = (v) => `${v}px`;
-  for (const [k, v] of Object.entries(style.palette)) root.setProperty(`--${k}`, v);
+  for (const [k, v] of Object.entries(style.palette)) {
+    if (validClass(k)) root.setProperty(`--${k}`, v);
+  }
   root.setProperty("--stage-w", px(L.stageW));
   root.setProperty("--stage-h", px(L.stageH));
   root.setProperty("--margin", px(L.margin));
@@ -34,6 +45,7 @@
   root.setProperty("--card-w", px(L.cardBox[2] - L.cardBox[0]));
   root.setProperty("--card-h", px(L.cardBox[3] - L.cardBox[1]));
   root.setProperty("--card-x0", px(L.cardX0 - L.cardBox[0]));
+  root.setProperty("--sub-y", px(L.subY));
   root.setProperty("--sub-h", px(L.subH));
   root.setProperty("--sub-fs", px(L.subFs));
   root.setProperty("--sub-pad-x", px(L.subPadX));
@@ -46,7 +58,7 @@
   // 配色类：类名就是 palette 的键（高亮管线输出的 class 直接对应）
   const NOT_CLASS = new Set(["outer", "panel", "gut", "band", "accent", "box", "term", "chip", "text"]);
   const classCss = Object.keys(style.palette)
-    .filter((k) => !NOT_CLASS.has(k))
+    .filter((k) => validClass(k) && !NOT_CLASS.has(k))
     .map((k) => `.${k} { color: var(--${k}); }`)
     .join("\n");
   const sheet = document.createElement("style");
@@ -75,7 +87,8 @@
     let pos = 0;
     for (const [start, end, cls] of segs || []) {
       if (start > pos) out += esc(line.slice(pos, start));
-      out += `<span class="${cls}">${esc(line.slice(start, end))}</span>`;
+      const text = esc(line.slice(start, end));
+      out += validClass(cls) ? `<span class="${cls}">${text}</span>` : text;
       pos = end;
     }
     return out + esc(line.slice(pos));
@@ -108,7 +121,7 @@
     return { fs, lineH: L.lineH, top0: L.cardFirstY - L.cardBox[1] - L.lineH / 2 };
   }
 
-  const cardPanels = {};
+  const cardPanels = Object.create(null);
   for (const name of new Set(tracks.card.map((k) => k.block))) {
     const host = el("div", "", card, { position: "absolute", inset: "0", opacity: 0 });
     const inner = el("div", "", host, { position: "absolute", inset: "0" });
@@ -204,27 +217,27 @@
   });
 
   // ---- 轨道采样 -----------------------------------------------------------
-  const hlByBlock = {};
+  const hlByBlock = Object.create(null);
   for (const k of tracks.highlight) (hlByBlock[k.block] ??= []).push(k);
 
   function highlightState(entries, t) {
     let state = null;
-    let prev = null;
-    for (const k of entries || []) {
+    for (let i = 0; i < (entries?.length ?? 0); i++) {
+      const k = entries[i];
       if (t < k.at) break;
+      // 在下一次打断时冻结当前状态，兼容没有 startFrom/startTo 的时间轴。
+      const elapsed = Math.min(t, entries[i + 1]?.at ?? t) - k.at;
       if (k.fadeOut !== undefined) {
-        state = { from: state.from, to: state.to, opacity: 1 - ease((t - k.at) / k.fadeOut) };
+        if (state) state.opacity *= 1 - fade(elapsed, k.fadeOut);
       } else if (k.fadeIn !== undefined) {
-        state = { from: k.from, to: k.to, opacity: ease((t - k.at) / k.fadeIn) };
-        prev = { from: k.from, to: k.to };
+        state = { from: k.from, to: k.to, opacity: fade(elapsed, k.fadeIn) };
       } else if (k.morph !== undefined) {
-        const u = ease((t - k.at) / k.morph);
+        const u = fade(elapsed, k.morph);
         state = {
-          from: lerp(prev.from, k.from, u),
-          to: lerp(prev.to, k.to, u),
+          from: lerp(k.startFrom ?? state?.from ?? k.from, k.from, u),
+          to: lerp(k.startTo ?? state?.to ?? k.to, k.to, u),
           opacity: 1,
         };
-        if (u >= 1) prev = { from: k.from, to: k.to };
       }
     }
     return state;
@@ -243,17 +256,24 @@
 
   function scrollAt(keys, t, block) {
     const k = keys?.findLast((k) => k.block === block && k.at <= t);
-    return k ? lerp(k.from, k.to, ease((t - k.at) / k.dur)) : 0;
+    return k ? lerp(k.from, k.to, easeByName(k.ease)(progress(t - k.at, k.dur))) : 0;
   }
 
   // 浮动卡片：内容按每张卡片自己的 in / out 关键帧取值；框只看 cardBox 轨道（换卡片时框不闪）
   function trackOpacity(list, t, block) {
     let o = 0;
+    let prev;
+    const sample = (k, time) => {
+      const u = fade(time - k.at, k.dur);
+      return k.out ? o * (1 - u) : u;
+    };
     for (const k of list) {
-      if ((block && k.block !== block) || t < k.at) continue;
-      o = k.out ? 1 - ease((t - k.at) / k.dur) : ease((t - k.at) / k.dur);
+      if (block !== undefined && k.block !== block) continue;
+      if (t < k.at) break;
+      if (prev) o = sample(prev, k.at);
+      prev = k;
     }
-    return o;
+    return prev ? sample(prev, t) : 0;
   }
 
   function inlineRange({ key, label, code }) {
@@ -320,8 +340,8 @@
     for (const k of termControls) {
       if (t < k.at) break;
       if (k.open || k.out) {
-        const progress = k.dur ? ease((t - k.at) / k.dur) : 1;
-        termOpen = k.open ? progress : 1 - progress;
+        const u = fade(t - k.at, k.dur);
+        termOpen = k.open ? u : 1 - u;
       }
       if (k.group !== undefined) activeGroup = k.group;
     }
@@ -334,10 +354,10 @@
     applyHighlight(main, hlByBlock.main, t);
     panKeys ??= layoutInline();
     codeInner.style.setProperty("--pan-x", px(scrollAt(panKeys, t)));
-    const safeBottom = L.stageH - L.subH - 2 * L.margin;
+    const safeBottom = Math.min(L.stageH - L.subH - 2 * L.margin, L.subY - L.subH / 2 - L.margin);
     let lift = 0;
     for (const { key: k, box, avoidSubtitle } of mainInline) {
-      const opacity = Math.min(ease((t - k.at) / k.fadeIn), 1 - ease((t - k.until) / k.fadeOut));
+      const opacity = Math.min(fade(t - k.at, k.fadeIn), 1 - fade(t - k.until, k.fadeOut));
       box.style.opacity = opacity;
       if (avoidSubtitle && opacity > 0 && bottom > safeBottom) {
         const boxBottom = L.firstLineY + (k.line - 0.5) * L.lineH - y;
@@ -356,10 +376,10 @@
       g.inner.style.transform = `translateY(${-scrollAt(g.scroll, t)}px)`;
       g.lineNodes.forEach((node, i) => {
         const key = g.lineKeys[i];
-        node.style.opacity = key ? ease((t - key.at) / key.dur) : 0;
+        node.style.opacity = key ? fade(t - key.at, key.dur) : 0;
       });
       const hk = g.highlight;
-      g.hl.style.opacity = hk ? ease((t - hk.at) / hk.dur) : 0;
+      g.hl.style.opacity = hk ? fade(t - hk.at, hk.dur) : 0;
     });
 
     // 浮动卡片
@@ -376,7 +396,7 @@
     // 字幕：淡入淡出只作用在子元素上——容器一旦 opacity<1 就变成 backdrop root，
     // 里面 .sub-bg 的 backdrop-filter 就看不到框外内容，模糊会失效。
     tracks.subtitle.forEach((s, i) => {
-      const o = Math.min(ease((t - s.from) / T.subIn), 1 - ease((t - (s.to - T.subOut)) / T.subOut));
+      const o = Math.min(fade(t - s.from, T.subIn), 1 - fade(t - (s.to - T.subOut), T.subOut));
       subEls[i].bg.style.opacity = o;
       subEls[i].text.style.opacity = o;
     });
@@ -392,14 +412,28 @@
       }
     });
     panKeys = layoutInline();
+    const vertical = [...tracks.scroll, ...termControls.filter((k) => k.open || k.out)];
     for (const item of mainInline) {
       const { key, box, code, label, range } = item;
-      const last = key.until - 1 / TL.meta.fps;
-      const settle = Math.max(T.termSlide, key.fadeIn);
-      const samples = new Set([Math.min(key.at + settle, last), last]);
-      for (const k of tracks.scroll) {
-        if (k.at > key.at && k.at < last) samples.add(Math.min(k.at + k.dur, last));
+      const last = Math.max(key.at, key.until - 1 / TL.meta.fps);
+      const fadeEnd = Math.min(key.at + key.fadeIn, last);
+      const samples = new Set([last]);
+      // 记录每次移动的结束点。横移和纵滚各自稳定后再查对应方向的裁剪。
+      function sampleTransitions(keys) {
+        let settled = key.at;
+        for (const k of keys) {
+          if (k.at >= last || k.at + k.dur < key.at) continue;
+          const end = Math.min(k.at + k.dur, last);
+          samples.add(end);
+          if (k.at <= key.at && (k.open || k.out || k.from !== k.to)) settled = Math.max(settled, end);
+        }
+        return settled;
       }
+      const ySettled = sampleTransitions(vertical);
+      const xSettled = sampleTransitions(panKeys);
+      const initialEnd = Math.max(fadeEnd, ySettled, xSettled);
+      samples.add(initialEnd);
+      if (ySettled === key.at) samples.add(fadeEnd);
       for (const t of samples) {
         renderAt(t);
         const b = box.getBoundingClientRect();
@@ -411,12 +445,14 @@
           errors.push(`${label}: 内联框没有贴合目标文本`);
           break;
         }
-        if (b.left < viewport.left - 0.5 || b.right > viewport.right + 0.5 || b.top < panel.top - 0.5 || b.bottom > panel.bottom + 0.5) {
+        const clippedX = t >= xSettled && (b.left < viewport.left - 0.5 || b.right > viewport.right + 0.5);
+        const clippedY = t >= ySettled && (b.top < panel.top - 0.5 || b.bottom > panel.bottom + 0.5);
+        if (clippedX || clippedY) {
           errors.push(`${label}: ${t.toFixed(2)}s 内联框超出可见区域，请检查 focus`);
           break;
         }
         const sub = item.caption?.getBoundingClientRect();
-        if (sub && b.bottom > sub.top && b.top < sub.bottom && b.left < sub.right && b.right > sub.left) {
+        if (t >= initialEnd && sub && b.bottom > sub.top && b.top < sub.bottom && b.left < sub.right && b.right > sub.left) {
           errors.push(`${label}: ${t.toFixed(2)}s 内联框被字幕遮挡`);
           break;
         }

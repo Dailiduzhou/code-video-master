@@ -13,12 +13,21 @@
 
 ## 合并规则
 
-1. 语法层先填满（同一位置多个模式命中时，**查询文件里靠后的模式优先**——nvim-treesitter 的行为）
-2. 语义层覆盖，但**跳过**：
-   - 语义类型是 `keyword` / `modifier` 的（保留语法层的细粒度分类）
-   - 语法层已经给出更具体分类的位置：`type-builtin`、`self`、`const`、`str`、`num`、`com`、`lifetime`
-     （rust-analyzer 把 `usize`/`str` 标成 `namespace`、把表达式位置的 `self` 标成 `const`，直接覆盖会变差）
-3. 语义 token 带 `attribute` modifier 时归为 `attr`（`#[derive(...)]` 里的 `derive`）
+1. 语法捕获按起点、模式顺序填色，同一起点后面的模式优先。Rust 的 `promoteMacroTokens` 只在宏参数 `token_tree` 中补色，把未着色或 `var` 的 `.foo` 提升为 `field`、`.bar()` 提升为 `fn`，跳过范围运算符 `..` 和 `await` 等保留字。
+2. 带 `attribute` 修饰符的语义 token 由 `attributeClass` 按上下文分类。属性括号和路径用 `attr`，字符串、正则、数字、运算符保留各自类别。其余标识符在 `#[derive(...)]` 中用 `macro`，赋值键和点后的成员用 `field`，后接括号的子属性用 `attr`，其余值用 `var`。
+3. 语义层先补空白。已有颜色时，语义类型 `keyword` / `modifier` 不覆盖，`KEEP_SYNTAX_CLASS`（`type-builtin`、`self`、`str`、`num`、`com`、`lifetime`）也始终保留。
+4. `STRONG_SYNTAX_CLASS`（`fn`、`macro`、`field`、`const`）优先于 `WEAK_SEM_CLASS`（`module`、`var`、`param`、`const`、`field`）。例外是 C++ 中 clangd 可把语法层的 `fn` 改判为可调用的 `field`。其余冲突采用语义层结果。
+
+## 轻量词法器
+
+`dockerfile` 和 `yaml` 只做逐行语法着色，不调用 LSP。两者先识别并遮罩单、双引号字符串（`str`）和引号外的 `#` 注释（`com`），避免内部的数字、布尔值等被重复着色。
+
+- Dockerfile 识别指令、选项、`ENV` / `ARG` 赋值键、变量引用、整数、等号和 `--from=` 阶段名。`FROM [--flag=...] <image> [AS <stage>]` 中，`FROM` 和 `AS` 为 `kw`，选项名为 `attr`，镜像连同版本为 `type`，阶段名为 `label`。
+- YAML 识别行首键（含列表项，`field`）、`true` / `false`（`const`）和数字（含点分数字，`num`）。
+
+## 源文件范围
+
+主面板和卡片的 `decl.file` 解析符号链接后的真实路径必须位于 `projectDir` 内。需要读取外部文件时，在脚本中设置 `highlight: { allowExternalFiles: true }`（即 `highlight.allowExternalFiles`），或运行 `build-highlight.mjs` 时传 `--allow-external`。
 
 ## 语言服务器
 
@@ -39,8 +48,7 @@
 - `#contains?` → `#match?`
 - `; inherits: c`（cpp）→ 加载时把 `c.scm` 拼在 `cpp.scm` **前面**；漏了的话块注释没人管
 
-`#has-ancestor?` / `#has-parent?` / `#not-has-parent?` web-tree-sitter 不支持，会被静默忽略
-（相关模式会匹配得更宽）。cpp 的 4 处、go 的 1 处属于这种情况。
+`web-tree-sitter` 处理 `#match?`、`#eq?` 等内置谓词。`build-highlight.mjs` 在 JS 中遍历 `query.matches()`，对每条匹配检查 `#has-parent?`、`#not-has-parent?`、`#has-ancestor?`、`#not-has-ancestor?`，全部通过才采用该组捕获。
 
 ## 跨行结构
 

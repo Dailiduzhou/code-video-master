@@ -1,0 +1,217 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runInNewContext } from "node:vm";
+import { highlightBlock, readBlock } from "../scripts/build-highlight.mjs";
+import { buildTimeline, loadDurations, STYLE, toSrt } from "../scripts/build-timeline.mjs";
+import { validateTimelineData } from "../scripts/validate-timeline.mjs";
+import { checkTtsReport } from "../scripts/check-tts-report.mjs";
+
+const lines = Array.from({ length: 50 }, (_, i) => "line " + (i + 1));
+const block = { lines, segments: lines.map(() => []) };
+const highlight = { blocks: { main: block, A: block, B: block, C: block } };
+const segment = { id: "s", duration: 3, text: "检查 {code}", say: "检查代码" };
+function build(overrides = {}, script = {}) {
+  return buildTimeline({ highlight, script: { segments: [{ ...segment, ...overrides }], ...script } });
+}
+const errors = (tl) => validateTimelineData(tl).errors.join("\n");
+
+test("段落必须非空、ID 唯一且时长至少一帧", () => {
+  for (const duration of ["3", -1, 0, NaN, Infinity, 0.001, undefined]) {
+    expect(() => build({ duration })).toThrow("duration");
+  }
+  expect(() => build({}, { segments: [] })).toThrow("非空数组");
+  for (const id of [undefined, " ", 1]) expect(() => build({ id })).toThrow(".id");
+  expect(() => build({}, { segments: [segment, segment] })).toThrow("重复");
+});
+
+test("规格和舞台比例在构建与独立校验中都受约束", () => {
+  for (const spec of [{ fps: 0 }, { fps: NaN }, { fps: "60" }, { width: -1 }, { height: Infinity }, { width: 1920.1 }]) {
+    expect(() => build({}, { spec })).toThrow(/fps|width|height/);
+  }
+  expect(() => build({}, { style: { layout: { stageH: 0 } } })).toThrow("stageH");
+  const portrait = { width: 1080, height: 1920 };
+  expect(() => build({}, { spec: portrait })).toThrow("宽高比");
+  const tl = build();
+  Object.assign(tl.meta, portrait);
+  expect(errors(tl)).toContain("宽高比");
+});
+
+// 用真实 renderAt 采样。这里只需要记录节点的样式，无需字体、排版或浏览器。
+function scene(tl) {
+  function node() {
+    return {
+      style: { setProperty() {} }, children: [],
+      appendChild(child) { this.children.push(child); },
+      querySelectorAll() { return []; },
+    };
+  }
+  const elements = {};
+  const document = {
+    documentElement: node(), head: node(), fonts: { addEventListener() {} },
+    getElementById: (id) => elements[id] ??= node(), createElement: node,
+  };
+  const window = { __TIMELINE: tl };
+  runInNewContext(readFileSync(join(import.meta.dir, "../assets/template/scene.js"), "utf8"), { document, window });
+  return { elements, render: window.renderAt };
+}
+
+for (const duration of [0.1, 1 / 60]) {
+  test(`短卡片 ${duration}s 在自己的窗口内显示，换卡不重叠`, () => {
+    const segments = ["A", "B", "C"].map((id) => ({
+      ...segment, id, duration: id === "B" ? duration : 2, card: { block: id },
+    }));
+    const tl = build({}, { segments });
+    const keys = tl.tracks.card;
+    expect(keys.map((k) => k.at)).toEqual(keys.map((k) => k.at).sort((a, b) => a - b));
+    expect(errors(tl)).toBe("");
+    const { elements, render } = scene(tl);
+    const peaks = [0, 0, 0];
+    const step = tl.meta.fps * 8;
+    for (let i = 0; i < tl.meta.frames * 8; i++) {
+      const t = i / step;
+      render(t);
+      const opacity = elements.card.children.map((n) => Number(n.style.opacity));
+      const active = tl.tracks.subtitle.findIndex((s) => s.from <= t && t < s.to);
+      peaks[active] = Math.max(peaks[active], opacity[active]);
+      expect(opacity.filter((_, j) => j !== active)).toEqual([0, 0]);
+    }
+    expect(peaks).toEqual([1, 1, 1]);
+  });
+}
+
+test("连续 morph 在打断点从实际位置继续，前后不跳回", () => {
+  const tl = build({ focus: [{ from: 1 }, { at: 1, from: 21 }, { at: 1.2, from: 31 }] });
+  const key = tl.tracks.highlight[2];
+  expect(key.startFrom).toBeCloseTo(11);
+  expect(key.startTo).toBeCloseTo(11);
+  const { render, elements } = scene(tl);
+  const { firstLineY, margin, lineH } = tl.style.layout;
+  const positions = [1, 1.19999, 1.2, 1.20001, 1.4, 1.6].map((t) => {
+    render(t);
+    const band = elements.codeInner.children.find((n) => n.className === "hl");
+    expect(parseFloat(band.style.height)).toBeCloseTo(lineH);
+    return 1 + (parseFloat(band.style.top) + margin + lineH / 2 - firstLineY) / lineH;
+  });
+  expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  positions.forEach((p, i) => expect(p).toBeCloseTo([1, 11, 11, 11, 21, 31][i]));
+});
+
+test("聚焦行号与时间边界，独立校验也拒绝手改的倒序轨道", () => {
+  for (const focus of [
+    { from: 3, to: 2 }, { from: 1.5 }, { from: 1, to: 2.5 }, { from: 51 },
+    { from: 1, at: -0.1 }, { from: 1, at: 3 }, [{ from: 1, at: 1 }, { from: 2, at: 0.2 }],
+  ]) expect(() => build({ focus })).toThrow("focus");
+  const tl = build({ focus: [{ from: 1 }, { at: 1, from: 21 }] });
+  tl.tracks.highlight.reverse();
+  tl.tracks.highlight.at(-1).from = 2;
+  tl.tracks.highlight[1].to = 21.5;
+  expect(errors(tl)).toContain("倒序");
+  expect(validateTimelineData(tl).errors.filter((e) => e.includes("行号"))).toHaveLength(2);
+});
+
+test("终端补齐 reveal 后决定高亮时间，检查切组、收起和片尾", () => {
+  const terminal = { lines: ["a", "b", "c", "d"], reveal: [0.1], highlight: 4 };
+  const tl = build({ terminal });
+  expect(tl.tracks.terminal.find((k) => k.highlight).at).toBe(1.6);
+  expect(errors(tl)).toBe("");
+  for (const highlight of [0, 1.5, 5]) {
+    expect(() => build({ terminal: { ...terminal, highlight } })).toThrow("terminal.highlight");
+  }
+  expect(() => build({ duration: 1.2, terminal })).toThrow(/reveal.*可见窗口/);
+  expect(() => build({ duration: 1.6, terminal })).toThrow(/highlightAt.*可见窗口/);
+  expect(() => build({}, { segments: [{ ...segment, terminal, duration: 2.2 }, { ...segment, id: "next" }] }))
+    .toThrow(/highlightAt.*可见窗口/);
+  const keys = tl.tracks.terminal;
+  keys[2].group = 9;
+  keys[3].line = 4;
+  Object.assign(keys.at(-1), { highlight: 5, at: tl.meta.duration });
+  for (const msg of ["无效的 group", "line 必须", "highlight 必须", "可见窗口"]) expect(errors(tl)).toContain(msg);
+});
+
+test("默认文字颜色、卡片 morph 时长和线性滚动", () => {
+  expect(STYLE.palette.id).toBe("#c8ccd4");
+  const style = { timing: { fadeIn: 0.1, morph: 0.53 }, focus: { ease: "linear" } };
+  const focus = [{ from: 1 }, { at: 1, from: 21 }, { at: 1.2, from: 31 }];
+  const tl = build({ card: { block: "A", focus }, focus }, { style });
+  expect(tl.tracks.highlight.find((k) => k.block === "A" && k.morph).morph).toBe(0.53);
+  const [first, next] = tl.tracks.scroll;
+  expect(first.ease).toBe("linear");
+  expect(next.from).toBeCloseTo(first.to * 0.2 / first.dur);
+  expect(errors(tl)).toBe("");
+  expect(() => build({}, { style: { focus: { ease: "unknown" } } })).toThrow("ease");
+  next.ease = "unknown";
+  expect(errors(tl)).toContain("ease");
+});
+
+test("时长文件只在缺失时回退，按 ID 覆盖脚本", () => {
+  const root = mkdtempSync(join(tmpdir(), "duration-"));
+  const file = join(root, "durations.json");
+  try {
+    expect(loadDurations(file)).toEqual({});
+    for (const raw of ["{", "null", "[]", '{"s":0}', '{"s":-1}', '{"s":"3"}', '{"s":1e999}']) {
+      writeFileSync(file, raw);
+      expect(() => loadDurations(file)).toThrow("durations.json");
+    }
+    writeFileSync(file, '{"s":2}');
+    const tl = buildTimeline({ highlight, script: { segments: [segment] }, durations: loadDurations(file) });
+    expect(tl.meta.duration).toBe(2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("TTS 报告必须逐段连续，字段完整有效", () => {
+  const script = { segments: [segment, { ...segment, id: "b" }] };
+  const a = { index: 1, start: 0, duration: 2, slot: 3, speed: 1, status: "synth" };
+  const b = { ...a, index: 2, start: 3 };
+  const check = (cues) => checkTtsReport({ cues }, script);
+  for (const cues of [undefined, [], [a], [b, a], [a, a], [a, null], [a, { index: 2 }]]) {
+    expect(() => check(cues)).toThrow("cues");
+  }
+  for (const bad of [{ speed: NaN }, { start: -1 }, { slot: 0 }, { status: "bad" }, { duration: "2" }]) {
+    expect(() => check([a, { ...b, ...bad }])).toThrow("cues[1]");
+  }
+  expect(check([a, b])).toEqual({ total: 5, fixes: [], rows: [] });
+  expect(check([{ ...a, index: 0 }, { ...b, index: 1, speed: 1.25, status: "fit" }]).fixes)
+    .toEqual([{ id: "b", from: 3, to: 2.7 }]);
+});
+
+test("显示与朗读 SRT 分别校验条数、时间戳、文本", () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "srt-"));
+  const tl = build();
+  const check = () => validateTimelineData(tl, { projectDir });
+  try {
+    mkdirSync(join(projectDir, "build"));
+    const files = [["subtitles.srt", "plain"], ["tts.srt", "say"]];
+    for (const [file, field] of files) writeFileSync(join(projectDir, "build", file), toSrt(tl, field));
+    expect(check()).toEqual({ errors: [], warnings: [] });
+    for (const [file, field] of files) {
+      const srt = toSrt(tl, field);
+      const path = join(projectDir, "build", file);
+      for (const bad of ["", srt.replace("03,000", "04,000"), toSrt(tl, field === "plain" ? "say" : "plain")]) {
+        writeFileSync(path, bad);
+        expect(check().errors.join("\n")).toContain(file);
+      }
+      writeFileSync(path, srt);
+    }
+  } finally {
+    rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+for (const fixture of ["cpp-ring", "rust-counter", "go-defer"]) {
+  test(fixture + " 离线高亮并构建时间轴，无错误或警告", async () => {
+    const root = join(import.meta.dir, "fixtures", fixture);
+    const script = Bun.YAML.parse(readFileSync(join(root, "script.yaml"), "utf8"));
+    const blocks = {};
+    for (const [name, decl] of Object.entries({ main: script.code, ...script.blocks })) {
+      const { code, lang } = readBlock(root, decl, name);
+      blocks[name] = await highlightBlock(code, lang, { semantic: false });
+      expect(blocks[name].segments.flat().length).toBeGreaterThan(0);
+    }
+    const tl = buildTimeline({ script, highlight: { blocks } });
+    expect(validateTimelineData(tl)).toEqual({ errors: [], warnings: [] });
+  });
+}
