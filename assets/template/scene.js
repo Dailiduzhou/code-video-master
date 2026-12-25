@@ -33,7 +33,6 @@
   root.setProperty("--card-w", px(L.cardBox[2] - L.cardBox[0]));
   root.setProperty("--card-h", px(L.cardBox[3] - L.cardBox[1]));
   root.setProperty("--card-x0", px(L.cardX0 - L.cardBox[0]));
-  root.setProperty("--card-fs", px(L.cardFs));
   root.setProperty("--sub-h", px(L.subH));
   root.setProperty("--sub-fs", px(L.subFs));
   root.setProperty("--sub-pad-x", px(L.subPadX));
@@ -82,19 +81,19 @@
   }
 
   // 高亮层和内联框先建，保证画在文字下面
-  function buildPanel(block, container, { top0, gutter, inlineCount = 0 }) {
+  function buildPanel(block, container, { top0, lineH = L.lineH, gutter = false, inlineCount = 0 }) {
     const hl = el("div", "hl", container);
     el("div", "hl-fill", hl);
     el("div", "hl-bar", hl);
     const inlineEls = Array.from({ length: inlineCount }, () => el("div", "inline", container));
     block.lines.forEach((raw, i) => {
-      const line = el("div", "line", container, { top: `${top0 + i * L.lineH}px` });
+      const line = el("div", "line", container, { top: `${top0 + i * lineH}px` });
       const html = segmentsToHTML(raw, block.segments[i]);
       line.innerHTML = gutter
         ? `<span class="gut">${i + 1}</span><span class="code">${html}</span>`
         : `<span class="code">${html}</span>`;
     });
-    return { hl, inlineEls };
+    return { hl, inlineEls, top0, lineH };
   }
 
   const mainInline = tracks.inline.filter((k) => k.block === "main");
@@ -105,18 +104,23 @@
   });
 
   // 卡片：每个代码块一个宿主层，各自淡入淡出（换卡片时旧内容先淡完、新内容再淡入）
-  const cardTop0 = L.cardFirstY - L.lineH / 2 - L.cardBox[1];
   const textUnits = (text) => Array.from(text).reduce((n, ch) => n + (ch.codePointAt(0) <= 0x7f ? 0.6 : 1), 0);
-  const cardAvail = (L.cardBox[2] - L.cardBox[0]) - (L.cardX0 - L.cardBox[0]) - 16;
+  function legacyCardLayout(block) {
+    const available = L.cardBox[2] - L.cardX0 - 16;
+    const width = Math.max(0, ...block.lines.map(textUnits));
+    const fs = width * L.cardFs > available ? Math.max(12, available / (width * 1.02)) : L.cardFs;
+    return { fs, lineH: L.lineH, top0: L.cardFirstY - L.cardBox[1] - L.lineH / 2 };
+  }
+
   const cardPanels = {};
   for (const name of new Set(tracks.card.map((k) => k.block))) {
     const host = el("div", "", card, { position: "absolute", inset: "0", opacity: 0 });
     const inner = el("div", "", host, { position: "absolute", inset: "0" });
     const block = blocks[name];
-    const maxUnits = Math.max(0, ...block.lines.map(textUnits));
-    const fs = maxUnits * L.cardFs > cardAvail ? Math.max(12, cardAvail / (maxUnits * 1.02)) : L.cardFs;
-    host.style.setProperty("--card-fs", `${fs}px`);
-    cardPanels[name] = { host, inner, ...buildPanel(block, inner, { top0: cardTop0, gutter: false }) };
+    const layout = block.cardLayout ?? legacyCardLayout(block);
+    host.style.setProperty("--code-fs", px(layout.fs));
+    host.style.setProperty("--line-h", px(layout.lineH));
+    cardPanels[name] = { host, inner, ...buildPanel(block, inner, layout) };
   }
 
   // 每个 terminal 段落一个独立内容组（连续 terminal 段落可切换内容，不残留上一段）
@@ -189,14 +193,14 @@
     return state;
   }
 
-  function applyHighlight(node, entries, t, top0) {
+  function applyHighlight({ hl: node, top0, lineH }, entries, t) {
     const s = highlightState(entries, t);
     if (!s) {
       node.style.opacity = 0;
       return;
     }
-    node.style.top = `${top0 + (s.from - 1) * L.lineH}px`;
-    node.style.height = `${(s.to - s.from + 1) * L.lineH}px`;
+    node.style.top = `${top0 + (s.from - 1) * lineH}px`;
+    node.style.height = `${(s.to - s.from + 1) * lineH}px`;
     node.style.opacity = s.opacity;
   }
 
@@ -234,7 +238,7 @@
     codeInner.style.top = `${-Math.min(limit, scrollAt(tracks.scroll, t))}px`;
 
     // 主面板高亮 + 内联框
-    applyHighlight(main.hl, hlByBlock.main, t, L.firstLineY - L.lineH / 2 - L.margin);
+    applyHighlight(main, hlByBlock.main, t);
     mainInline.forEach((k, i) => {
       const node = main.inlineEls[i];
       node.style.left = `${L.codeX0 - L.margin + k.col * ADV - L.boxPad}px`;
@@ -268,7 +272,7 @@
     for (const [name, p] of Object.entries(cardPanels)) {
       p.host.style.opacity = trackOpacity(tracks.card, t, name);
       p.inner.style.transform = `translateY(${-scrollAt(tracks.cardScroll, t, name)}px)`;
-      applyHighlight(p.hl, hlByBlock[name], t, cardTop0);
+      applyHighlight(p, hlByBlock[name], t);
     }
     scene.style.filter = k > 0 ? `blur(${T.blur * k}px) brightness(${lerp(1, 0.72, k)})` : "none";
     card.style.opacity = k;

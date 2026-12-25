@@ -30,7 +30,7 @@ export const STYLE = {
     codeFs: 27.75, lineH: 42, firstLineY: 40, codeX0: 114, gutterRight: 85, tabSize: 4,
     panelTop: 8, panelBottom: 712, panelBottomOpen: 466,
     termTop: 474, termX0: 36,
-    cardBox: [283, 13, 996, 655], cardX0: 382, cardFirstY: 36, cardFs: 28,
+    cardBox: [283, 13, 996, 655], cardX0: 382, cardFirstY: 36, cardFs: 28, cardLineRatio: 1.4,
     subY: 684, subH: 57, subFs: 28, subPadX: 18, subRadius: 8,
     chipFs: 26, chipH: 42, chipPadX: 10, chipGap: 5,
     boxPad: 5,
@@ -74,16 +74,27 @@ function boundedScroll(from, to, lineCount, style, panelBottom) {
   return Math.max(0, Math.min(target, maxScroll(lineCount, style.layout, panelBottom)));
 }
 
-// 卡片代码块内部的滚动：卡片有自己的布局坐标
-function boundedCardScroll(from, to, lineCount, style) {
-  const { cardBox, cardFirstY, lineH } = style.layout;
-  const cardH = cardBox[3] - cardBox[1];
-  const cardTop0 = cardFirstY - lineH / 2 - cardBox[1];
-  const contentBottom = cardTop0 + lineCount * lineH;
-  const maxScroll = Math.max(0, contentBottom - cardH);
-  const centerRel = (cardFirstY - cardBox[1]) + ((from - 1) + (to - 1)) / 2 * lineH;
-  const raw = centerRel - cardH / 2;
-  return Math.max(0, Math.min(raw, maxScroll));
+function cardLayout(lines, { cardBox, cardX0, cardFirstY, cardFs, cardLineRatio, tabSize }) {
+  let maxWidth = 0;
+  for (const line of lines) {
+    let cols = 0;
+    for (const ch of line.trimEnd()) {
+      if (ch === "\t") cols += tabSize - (cols % tabSize);
+      else cols += ch.codePointAt(0) <= 0x7f ? 1 : 1 / 0.6;
+    }
+    maxWidth = Math.max(maxWidth, cols * 0.6);
+  }
+  const available = cardBox[2] - cardX0 - 16;
+  const fs = maxWidth * cardFs > available ? Math.max(12, available / (maxWidth * 1.02)) : cardFs;
+  const lineH = fs * cardLineRatio;
+  return { fs, lineH, top0: cardFirstY - cardBox[1] - lineH / 2 };
+}
+
+function boundedCardScroll(from, to, { lines, cardLayout: { top0, lineH } }, cardBox) {
+  const height = cardBox[3] - cardBox[1];
+  const limit = top0 + lines.length * lineH - height;
+  const center = top0 + ((from + to - 1) / 2) * lineH;
+  return Math.max(0, Math.min(center - height / 2, limit));
 }
 
 const sine = (x) => (1 - Math.cos(Math.PI * Math.max(0, Math.min(1, x)))) / 2;
@@ -140,7 +151,9 @@ export function buildTimeline({ script, highlight, durations = {} }) {
   const width = spec.width ?? 1920;
   const height = spec.height ?? 1080;
   const fps = spec.fps ?? 60;
-  const blocks = highlight.blocks;
+  const blocks = Object.fromEntries(
+    Object.entries(highlight.blocks).map(([name, { lang, lines, segments }]) => [name, { lang, lines, segments }]),
+  );
   const style = deepMerge(STYLE, script.style);
 
   const tracks = { scroll: [], cardScroll: [], highlight: [], inline: [], terminal: [], card: [], cardBox: [], subtitle: [] };
@@ -198,7 +211,9 @@ export function buildTimeline({ script, highlight, durations = {} }) {
 
     if (seg.card) {
       const cardBlock = seg.card.block;
-      if (!blocks[cardBlock]) throw new Error(`段落 ${seg.id}: 卡片代码块 ${cardBlock} 不存在`);
+      const block = blocks[cardBlock];
+      if (!block) throw new Error(`段落 ${seg.id}: 卡片代码块 ${cardBlock} 不存在`);
+      block.cardLayout ??= cardLayout(block.lines, style.layout);
       // 同一张卡片连续出现时不重复淡入；换卡片时旧内容先淡完、新内容再淡入
       if (!cardRun) {
         tracks.cardBox.push({ at: start, dur: style.timing.cardFade });
@@ -220,7 +235,7 @@ export function buildTimeline({ script, highlight, durations = {} }) {
         });
         active.set(cardBlock, true);
 
-        const target = boundedCardScroll(step.from, step.to, blocks[cardBlock].lines.length, style);
+        const target = boundedCardScroll(step.from, step.to, block, style.layout.cardBox);
         addScroll(tracks.cardScroll, at, target, style.focus, { block: cardBlock, instant: entering && at === start });
       }
     }
@@ -312,9 +327,7 @@ export function buildTimeline({ script, highlight, durations = {} }) {
     },
     style,
     terminal: { groups: terminalGroups },
-    blocks: Object.fromEntries(
-      Object.entries(blocks).map(([name, b]) => [name, { lang: b.lang, lines: b.lines, segments: b.segments }]),
-    ),
+    blocks,
     tracks,
     problems,
   };

@@ -45,7 +45,7 @@ html, body { margin: 0; padding: 0; background: #1e222a; }
   color: var(--id);
 }
 .gut { width: calc(var(--gutter-right) - var(--margin)); text-align: right; color: var(--gut); flex: none; }
-.code { padding-left: calc(var(--code-x0) - var(--gutter-right)); flex: none; }
+#codePanel .code { padding-left: calc(var(--code-x0) - var(--gutter-right)); flex: none; }
 
 .hl { position: absolute; left: 0; width: 100%; opacity: 0; }
 .hl-fill { position: absolute; inset: 0; background: var(--band); }
@@ -79,11 +79,11 @@ html, body { margin: 0; padding: 0; background: #1e222a; }
   height: var(--card-h);
   border-radius: var(--radius);
   background: var(--panel);
-  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
   overflow: hidden;
   opacity: 0;
 }
-#card .line { left: var(--card-x0); font-size: var(--card-fs); color: var(--id); }
+#card .line { left: var(--card-x0); }
 
 #subtitle {
   position: absolute;

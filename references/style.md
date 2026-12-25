@@ -21,7 +21,8 @@
 | `panelBottom` / `panelBottomOpen` | 712 / 466 | 面板底边（终端未开 / 已开） |
 | `termTop` / `termX0` | 474 / 36 | 终端面板顶边、文字左缘 |
 | `cardBox` | 283,13 → 996,655 | 浮动卡片 |
-| `cardX0` / `cardFirstY` / `cardFs` | 382 / 36 / 28 | 卡片内代码左缘、首行中心、字号 |
+| `cardX0` / `cardFirstY` / `cardFs` | 382 / 36 / 28 | 卡片内代码左缘、首行中心、默认字号 |
+| `cardLineRatio` | 1.4 | 卡片行高与实际字号的比值；各卡片独立缩放，不影响主面板和终端 |
 | `subY` / `subH` / `subFs` | 684 / 57 / 28 | 字幕框中心、高度、字号 |
 | `chipFs` / `chipH` / `chipPadX` | 26 / 42 / 10 | 字幕里的 code chip |
 | `boxPad` | 5 | 内联高亮框左右留白（高度 = 行高） |
