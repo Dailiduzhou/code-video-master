@@ -4,10 +4,11 @@
 //   bun scripts/build-highlight.mjs <project-dir> [--allow-external]
 // 产物：<project>/build/highlight.json
 import { Language, Parser, Query } from "web-tree-sitter";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { semanticTokens } from "./lsp.mjs";
+import { parseArgs, runCli } from "./cli.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const skillRoot = path.join(here, "..");
@@ -153,22 +154,36 @@ function matchesContext(captures, { operator, operands }) {
   return negative;
 }
 
-let parserReady = null;
-async function tsCaptures(code, lang) {
+let parserReady;
+const languages = new Map();
+
+async function loadLanguage(lang) {
+  if (!Object.hasOwn(GRAMMAR, lang)) throw new Error(`没有 ${lang} 的 tree-sitter 语法`);
   parserReady ??= Parser.init();
   await parserReady;
-  const grammar = GRAMMAR[lang];
-  if (!grammar) throw new Error(`没有 ${lang} 的 tree-sitter 语法`);
-  const language = await Language.load(path.join(WASM_DIR, grammar));
-  const parser = new Parser();
-  parser.setLanguage(language);
-  const tree = parser.parse(code);
+  if (!languages.has(lang)) {
+    // 并行请求共享加载过程；加载失败时允许下一次重试。
+    const loading = Language.load(path.join(WASM_DIR, GRAMMAR[lang])).catch((err) => {
+      languages.delete(lang);
+      throw err;
+    });
+    languages.set(lang, loading);
+  }
+  return languages.get(lang);
+}
+
+async function tsCaptures(code, lang) {
+  const language = await loadLanguage(lang);
   let src = QUERY_FILES[lang]
     .map((f) => readFileSync(path.join(QUERY_DIR, f), "utf8"))
     .join("\n");
   if (lang === "rust") src += "\n(macro_invocation (token_tree) @_macroArgs)";
-  const query = new Query(language, src);
+  const parser = new Parser();
+  let tree, query;
   try {
+    parser.setLanguage(language);
+    tree = parser.parse(code);
+    query = new Query(language, src);
     const caps = [];
     for (const { patternIndex, captures } of query.matches(tree.rootNode)) {
       const predicates = query.predicatesForPattern(patternIndex);
@@ -178,8 +193,8 @@ async function tsCaptures(code, lang) {
     caps.sort((a, b) => a.node.startIndex - b.node.startIndex || a.patternIndex - b.patternIndex);
     return caps.map((c) => ({ name: c.name, start: c.node.startPosition, end: c.node.endPosition }));
   } finally {
-    query.delete();
-    tree.delete();
+    query?.delete();
+    tree?.delete();
     parser.delete();
   }
 }
@@ -292,7 +307,10 @@ function promoteMacroTokens(chars, lines, { start, end }) {
   }
 }
 
+const normalizeLines = (code) => code.replace(/\r\n?/g, "\n");
+
 export async function highlightBlock(code, lang, { semantic = true } = {}) {
+  code = normalizeLines(code);
   const lines = code.split("\n");
   const chars = lines.map((l) => new Array(l.length).fill(null));
   const mini = MINI_LEXERS.has(lang);
@@ -311,7 +329,7 @@ export async function highlightBlock(code, lang, { semantic = true } = {}) {
     for (const t of tokens) {
       const text = lines[t.line - 1] ?? "";
       const cls = t.mods.includes("attribute") ? attributeClass(t, text) : SEM_CLASS[t.type];
-      if (!cls) continue;
+      if (typeof cls !== "string") continue;
       const line = chars[t.line - 1];
       if (!line) continue;
       const keepType = KEEP_SYNTAX_TYPE.has(t.type);
@@ -341,26 +359,30 @@ export async function highlightBlock(code, lang, { semantic = true } = {}) {
 export function readBlock(projectDir, decl, name, { allowExternal = false } = {}) {
   if (!decl) throw new Error(`script.yaml 缺少代码块 ${name}`);
   const lang = decl.lang;
-  if (!lang) throw new Error(`代码块 ${name} 缺 lang`);
-  if (decl.source !== undefined) return { lang, code: decl.source };
-  if (!decl.file) throw new Error(`代码块 ${name} 缺 file 或 source`);
+  if (typeof lang !== "string" || !lang.trim()) throw new Error(`代码块 ${name} 的 lang 必须是非空字符串`);
+  if (decl.source !== undefined) {
+    if (typeof decl.source !== "string") throw new Error(`代码块 ${name} 的 source 必须是字符串`);
+    return { lang, code: normalizeLines(decl.source) };
+  }
+  if (typeof decl.file !== "string" || !decl.file.trim()) throw new Error(`代码块 ${name} 的 file 必须是非空字符串`);
   const rootReal = realpathSync(projectDir);
   const targetPath = path.resolve(projectDir, decl.file);
   const targetReal = realpathSync(targetPath);
-  if (allowExternal !== true && targetReal !== rootReal && !targetReal.startsWith(rootReal + path.sep)) {
+  const relative = path.relative(rootReal, targetReal);
+  if (allowExternal !== true && (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative))) {
     throw new Error(`代码块 ${name} 的文件 ${decl.file} 超出项目目录，请用 highlight.allowExternalFiles: true 或 --allow-external 显式允许`);
   }
-  return { lang, code: readFileSync(targetReal, "utf8") };
+  if (!statSync(targetReal).isFile()) throw new Error(`代码块 ${name} 的 file ${decl.file} 必须是普通文件`);
+  return { lang, code: normalizeLines(readFileSync(targetReal, "utf8")) };
 }
 
 async function main() {
-  const args = process.argv.slice(2);
-  const projectDir = path.resolve(args.find((arg) => arg !== "--allow-external") || ".");
+  const { projectDir, flags } = parseArgs(process.argv.slice(2), { switches: ["--allow-external"] });
   const script = Bun.YAML.parse(readFileSync(path.join(projectDir, "script.yaml"), "utf8"));
-  const allowExternal = script.highlight?.allowExternalFiles === true || args.includes("--allow-external");
+  const allowExternal = script.highlight?.allowExternalFiles === true || flags.has("--allow-external");
   const decls = { main: script.code, ...(script.blocks || {}) };
 
-  const out = { blocks: {} };
+  const out = { blocks: Object.create(null) };
   for (const [name, decl] of Object.entries(decls)) {
     const { lang, code } = readBlock(projectDir, decl, name, { allowExternal });
     const started = Date.now();
@@ -379,4 +401,4 @@ async function main() {
   console.log(`→ ${path.join(buildDir, "highlight.json")}`);
 }
 
-if (import.meta.main) await main();
+if (import.meta.main) await runCli(main);

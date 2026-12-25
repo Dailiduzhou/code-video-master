@@ -156,6 +156,9 @@
     else termControls.push(k);
   }
 
+  // 切换内容组不会打断面板的开合动画。
+  const termSlides = termControls.filter((k) => k.open || k.out);
+
   function layoutTerminal(g) {
     const lines = g.lineNodes.map((node) => node.getBoundingClientRect());
     const rows = Math.max(1, Math.floor(termSpace / L.lineH));
@@ -259,13 +262,13 @@
     return k ? lerp(k.from, k.to, easeByName(k.ease)(progress(t - k.at, k.dur))) : 0;
   }
 
-  // 浮动卡片：内容按每张卡片自己的 in / out 关键帧取值；框只看 cardBox 轨道（换卡片时框不闪）
+  // 卡片透明度与终端展开比例都从上一次动画被打断时的值继续。
   function trackOpacity(list, t, block) {
     let o = 0;
     let prev;
     const sample = (k, time) => {
       const u = fade(time - k.at, k.dur);
-      return k.out ? o * (1 - u) : u;
+      return k.out ? o * (1 - u) : lerp(o, 1, u);
     };
     for (const k of list) {
       if (block !== undefined && k.block !== block) continue;
@@ -335,16 +338,8 @@
   }
 
   function renderAt(t) {
-    let termOpen = 0;
-    let activeGroup = -1;
-    for (const k of termControls) {
-      if (t < k.at) break;
-      if (k.open || k.out) {
-        const u = fade(t - k.at, k.dur);
-        termOpen = k.open ? u : 1 - u;
-      }
-      if (k.group !== undefined) activeGroup = k.group;
-    }
+    const termOpen = trackOpacity(termSlides, t);
+    const activeGroup = termControls.findLast((k) => k.at <= t && k.group !== undefined)?.group;
     const bottom = lerp(L.panelBottom, L.panelBottomOpen, termOpen);
     const limit = Math.max(0, L.firstLineY - L.lineH / 2 + blocks.main.lines.length * L.lineH - bottom);
     codePanel.style.height = `${bottom - L.margin}px`;
@@ -357,7 +352,8 @@
     const safeBottom = Math.min(L.stageH - L.subH - 2 * L.margin, L.subY - L.subH / 2 - L.margin);
     let lift = 0;
     for (const { key: k, box, avoidSubtitle } of mainInline) {
-      const opacity = Math.min(fade(t - k.at, k.fadeIn), 1 - fade(t - k.until, k.fadeOut));
+      const opacity = t < k.at ? 0
+        : fade(Math.min(t, k.until) - k.at, k.fadeIn) * (1 - fade(t - k.until, k.fadeOut));
       box.style.opacity = opacity;
       if (avoidSubtitle && opacity > 0 && bottom > safeBottom) {
         const boxBottom = L.firstLineY + (k.line - 0.5) * L.lineH - y;
@@ -412,7 +408,7 @@
       }
     });
     panKeys = layoutInline();
-    const vertical = [...tracks.scroll, ...termControls.filter((k) => k.open || k.out)];
+    const vertical = [...tracks.scroll, ...termSlides];
     for (const item of mainInline) {
       const { key, box, code, label, range } = item;
       const last = Math.max(key.at, key.until - 1 / TL.meta.fps);

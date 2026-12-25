@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const TOKEN_TYPES = [
   "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
@@ -26,6 +27,8 @@ const SERVER = { rust: "rust-analyzer", cpp: "clangd", go: "gopls" };
 const REL_PATH = { rust: "src/main.rs", cpp: "main.cpp", go: "main.go" };
 const LANGUAGE_ID = { rust: "rust", cpp: "cpp", go: "go" };
 const REQUEST_TIMEOUT_MS = 15000;
+const MAX_HEADER_BYTES = 8192;
+const MAX_BODY_BYTES = 64 * 1024 * 1024;
 
 // 把代码落成一个临时工程，服务器才有项目上下文
 function makeProject(dir, lang, code) {
@@ -74,20 +77,25 @@ function createClient(proc, deadline) {
   };
 
   proc.stdout.on("data", (chunk) => {
-    buf = Buffer.concat([buf, chunk]);
+    if (dead) return;
+    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
     for (;;) {
       const idx = buf.indexOf("\r\n\r\n");
-      if (idx < 0) return;
-      const header = /Content-Length: (\d+)/i.exec(buf.slice(0, idx).toString());
-      if (!header) {
-        buf = buf.slice(idx + 4);
-        continue;
+      if (idx > MAX_HEADER_BYTES || (idx < 0 && buf.length > MAX_HEADER_BYTES + 3)) {
+        return fail(new Error("LSP 消息头过长"));
       }
-      const len = Number(header[1]);
+      if (idx < 0) return;
+      const headers = buf.subarray(0, idx).toString().split("\r\n");
+      const lengths = headers.filter((h) => /^Content-Length:/i.test(h));
+      const match = lengths.length === 1 && /^Content-Length:[ \t]*(\d+)[ \t]*$/i.exec(lengths[0]);
+      const len = match ? Number(match[1]) : NaN;
+      if (!Number.isSafeInteger(len) || len > MAX_BODY_BYTES) {
+        return fail(new Error("LSP Content-Length 无效或超过 64 MiB"));
+      }
       // 消息体可能分片到齐，没收全就等下一块
       if (buf.length < idx + 4 + len) return;
-      const body = buf.slice(idx + 4, idx + 4 + len).toString();
-      buf = buf.slice(idx + 4 + len);
+      const body = buf.subarray(idx + 4, idx + 4 + len).toString();
+      buf = buf.subarray(idx + 4 + len);
       let msg;
       try {
         msg = JSON.parse(body);
@@ -159,7 +167,7 @@ export async function requestTokens({ server, lang, code, timeoutMs = 60000, spa
     const { send, notify } = createClient(proc, deadline);
     const init = await send("initialize", {
       processId: process.pid,
-      rootUri: `file://${root}`,
+      rootUri: pathToFileURL(root).href,
       capabilities: {
         textDocument: {
           semanticTokens: {
@@ -173,10 +181,10 @@ export async function requestTokens({ server, lang, code, timeoutMs = 60000, spa
     });
     if (init.error) throw init.error;
     const legend = init.result?.capabilities?.semanticTokensProvider?.legend;
-    if (!legend) return [];
+    if (!Array.isArray(legend?.tokenTypes) || !Array.isArray(legend.tokenModifiers)) return [];
 
     notify("initialized", {});
-    const uri = `file://${path.join(root, relPath)}`;
+    const uri = pathToFileURL(path.join(root, relPath)).href;
     notify("textDocument/didOpen", {
       textDocument: { uri, languageId: LANGUAGE_ID[lang], version: 1, text: code },
     });
@@ -185,6 +193,7 @@ export async function requestTokens({ server, lang, code, timeoutMs = 60000, spa
     while (Date.now() < deadline) {
       const res = await send("textDocument/semanticTokens/full", { textDocument: { uri } });
       if (res.error) throw res.error;
+      if (res.result?.data != null && !Array.isArray(res.result.data)) return [];
       if (res.result?.data?.length) {
         data = res.result.data;
         break;
@@ -197,15 +206,18 @@ export async function requestTokens({ server, lang, code, timeoutMs = 60000, spa
     const out = [];
     let line = 0;
     let start = 0;
-    for (let i = 0; i < data.length; i += 5) {
+    for (let i = 0; i + 5 <= data.length; i += 5) {
       const [dl, ds, len, typeIdx, modMask] = data.slice(i, i + 5);
+      if (!Number.isSafeInteger(dl) || dl < 0 || !Number.isSafeInteger(ds) || ds < 0) break;
       line += dl;
       start = dl === 0 ? start + ds : ds;
+      const type = legend.tokenTypes[typeIdx];
+      if (!Number.isInteger(typeIdx) || typeof type !== "string" || !Number.isSafeInteger(len) || len <= 0) continue;
       out.push({
         line: line + 1,
         col: start,
         len,
-        type: legend.tokenTypes[typeIdx],
+        type,
         mods: legend.tokenModifiers.filter((_, b) => modMask & (1 << b)),
       });
     }

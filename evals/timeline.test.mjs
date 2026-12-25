@@ -215,3 +215,136 @@ for (const fixture of ["cpp-ring", "rust-counter", "go-defer"]) {
     expect(validateTimelineData(tl)).toEqual({ errors: [], warnings: [] });
   });
 }
+
+test("风格合并过滤危险键，修改一份时间轴不会污染其他工程", () => {
+  const unsafe = JSON.parse('{"__proto__":{"injected":1},"constructor":{"prototype":{"injected":2}},"prototype":3}');
+  const { style } = build({}, { style: { ...unsafe, layout: { ...unsafe, codeFs: 24 } } });
+  for (const obj of [style, style.layout]) {
+    for (const key of Object.keys(unsafe)) expect(Object.hasOwn(obj, key)).toBe(false);
+    expect(obj.injected).toBeUndefined();
+  }
+  expect({}.injected).toBeUndefined();
+  expect(style.layout.codeFs).toBe(24);
+  style.layout.cardBox[0] = 10;
+  style.timing.fadeIn = 10;
+  expect(build().style.layout.cardBox[0]).toBe(283);
+  expect(build().style.timing.fadeIn).toBe(0.4);
+});
+
+test("构建和独立校验都检查风格分区、尺寸、坐标、焦点和动画时长", () => {
+  for (const section of ["palette", "layout", "focus", "timing"]) {
+    for (const value of [null, false, 42, "bad", []]) {
+      expect(() => build({}, { style: { [section]: value } })).toThrow(`style.${section}`);
+      const tl = build();
+      tl.style[section] = value;
+      expect(errors(tl)).toContain(`style.${section}`);
+    }
+  }
+  const check = (section, field, value) => {
+    const label = `style.${section}.${field}`;
+    expect(() => build({}, { style: { [section]: { [field]: value } } })).toThrow(label);
+    const tl = build();
+    tl.style[section][field] = value;
+    expect(errors(tl)).toContain(label);
+  };
+  for (const field of ["codeFs", "lineH", "cardFs", "cardLineRatio", "subH", "subFs", "chipFs", "chipH"]) {
+    check("layout", field, 0);
+  }
+  for (const field of [
+    "margin", "radius", "boxPad", "subPadX", "subRadius", "chipPadX", "chipGap", "panelTop",
+    "firstLineY", "codeX0", "gutterRight", "termTop", "termX0", "cardX0", "cardFirstY", "subY",
+  ]) check("layout", field, -1);
+  for (const field of ["panelBottom", "panelBottomOpen"]) check("layout", field, STYLE.layout.panelTop);
+  for (const size of [0, -1, 1.5, Infinity, "4"]) check("layout", "tabSize", size);
+  for (const box of [null, [0, 1, 2], [0, 0, 0, 2], [0, 2, 1, 1], [0, 0, 1, Infinity], [0, 0, "1", 2]]) {
+    check("layout", "cardBox", box);
+  }
+  check("focus", "centerY", NaN);
+  check("focus", "secPerPx", -1);
+  for (const field of Object.keys(STYLE.timing)) check("timing", field, -1);
+  expect(errors(build({}, { style: { timing: { fadeIn: 0 }, focus: { centerY: -5, secPerPx: 0 } } }))).toBe("");
+});
+
+test("旧版内联列号遇到非法 tabSize 返回校验错误", () => {
+  const tl = build({ inline: "line 50" });
+  delete tl.tracks.inline[0].text;
+  for (const size of [-1, 0, Infinity]) {
+    tl.style.layout.tabSize = size;
+    expect(errors(tl)).toContain("tabSize");
+  }
+});
+
+test("高亮块结构、段落文字和内联行号在使用前检查", () => {
+  const make = (input) => buildTimeline({ script: { segments: [segment] }, highlight: input });
+  for (const input of [undefined, null, false, {}, { blocks: null }, { blocks: [] }, { blocks: "bad" }]) {
+    expect(() => make(input)).toThrow("highlight");
+  }
+  for (const bad of [null, {}, { ...block, lines: [1] }, { ...block, segments: {} }]) {
+    expect(() => make({ blocks: { main: block, extra: bad } })).toThrow("blocks.extra");
+  }
+  for (const field of ["text", "say"]) {
+    for (const value of [123, false, null]) expect(() => build({ [field]: value })).toThrow(field);
+  }
+  for (const inline of [[], 1, true, null]) expect(() => build({ inline })).toThrow("inline");
+  for (const line of [0, 51, "1", 1.5, false, null]) {
+    expect(() => build({ inline: { line, text: "line" } })).toThrow("inline.line");
+  }
+});
+
+test("卡片和终端连续反转时从打断点继续，倒序采样结果相同", () => {
+  const tl = build();
+  const moves = [{ at: 0, dur: 1 }, { at: 0.5, dur: 1, out: true }, { at: 1, dur: 1 }];
+  tl.tracks.cardBox = moves;
+  tl.tracks.card = moves.map((k) => ({ ...k, block: "A" }));
+  tl.tracks.terminal = moves.map((k) => k.out ? k : { ...k, open: true });
+  const { render, elements } = scene(tl);
+  const { margin, panelBottom, panelBottomOpen } = tl.style.layout;
+  for (const [t, expected] of [[0.5, 0.5], [1, 0.25], [1.5, 0.625], [2, 1], [1, 0.25], [0.5, 0.5]]) {
+    render(t);
+    expect(Number(elements.card.style.opacity)).toBeCloseTo(expected);
+    expect(Number(elements.card.children[0].style.opacity)).toBeCloseTo(expected);
+    const bottom = parseFloat(elements.codePanel.style.height) + margin;
+    expect((panelBottom - bottom) / (panelBottom - panelBottomOpen)).toBeCloseTo(expected);
+  }
+});
+
+function cli(cwd, name, ...args) {
+  return Bun.spawnSync([process.execPath, join(import.meta.dir, "../scripts", name + ".mjs"), ...args], { cwd });
+}
+
+test("TTS 参数顺序可换，项目目录可省略，区分用法错误和读文件失败", () => {
+  const root = mkdtempSync(join(tmpdir(), "tts-"));
+  const run = (...args) => cli(root, "check-tts-report", ...args);
+  try {
+    writeFileSync(join(root, "script.yaml"), "segments: [{ id: s }]");
+    const cue = { index: 0, start: 0, slot: 2, duration: 1, speed: 1, status: "synth" };
+    writeFileSync(join(root, "r.json"), JSON.stringify({ cues: [cue] }));
+    for (const args of [["--report", "r.json"], ["--report", "r.json", "."], [".", "--report", "r.json"]]) {
+      expect(run(...args).exitCode).toBe(0);
+    }
+    for (const args of [[], ["--report"], ["--report", "--report"], ["--report", "r.json", "--report", "r.json"]]) {
+      const result = run(...args);
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr.toString()).toContain("用法");
+    }
+    const missing = run("--report", "missing.json");
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr.toString()).toStartWith("✗ ");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("各 CLI 在读取工程前拒绝未知选项和额外目录，只打印简洁错误", () => {
+  for (const name of ["build-highlight", "build-timeline", "validate-timeline", "check-tts-report", "render"]) {
+    for (const arg of ["--unknown", "extra-dir"]) {
+      const result = cli(import.meta.dir, name, ".", arg);
+      expect(result.exitCode).toBe(name === "check-tts-report" ? 2 : 1);
+      const stderr = result.stderr.toString();
+      expect(stderr).toStartWith("✗ ");
+      expect(stderr).toContain(arg);
+      expect(stderr).not.toContain("ENOENT");
+      expect(stderr).not.toContain("    at ");
+    }
+  }
+});

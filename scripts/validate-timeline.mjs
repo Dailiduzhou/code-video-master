@@ -2,7 +2,8 @@
 // bun scripts/validate-timeline.mjs <project-dir>
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { EASING, srtTime } from "./build-timeline.mjs";
+import { blockErrors, EASING, srtTime, styleErrors } from "./build-timeline.mjs";
+import { parseArgs, runCli } from "./cli.mjs";
 
 function checkSrt(projectDir, file, field, subtitles, errors) {
   let data;
@@ -88,8 +89,8 @@ export function validateTimelineData(timeline, { projectDir } = {}) {
   const warnings = [];
   const { width, height, fps, frames, duration, scale } = meta ?? {};
   const { stageW, stageH, tabSize } = style?.layout ?? {};
-  if (!Array.isArray(blocks?.main?.lines)) errors.push("缺少主面板代码行 blocks.main.lines");
-  for (const [name, value] of Object.entries({ width, height, fps, frames, duration, scale, stageW, stageH })) {
+  errors.push(...styleErrors(style), ...blockErrors(blocks));
+  for (const [name, value] of Object.entries({ width, height, fps, frames, duration, scale })) {
     if (!Number.isFinite(value) || value <= 0) errors.push(`${name} 必须是有限正数`);
   }
   for (const [name, value] of Object.entries({ width, height, frames })) {
@@ -97,9 +98,6 @@ export function validateTimelineData(timeline, { projectDir } = {}) {
   }
   if (Math.abs(width / stageW - height / stageH) > 1e-4) errors.push("输出与舞台宽高比不匹配");
   if (Math.abs(scale - width / stageW) > 1e-4) errors.push("meta.scale 与 width / stageW 不匹配");
-  if (typeof style?.focus?.ease !== "string" || !Object.hasOwn(EASING, style.focus.ease)) {
-    errors.push("style.focus.ease 不受支持");
-  }
   const checkTime = (label, t) => {
     if (!Number.isFinite(t) || t < 0 || t > duration) errors.push(`${label}: 时间必须在 [0, ${duration}] 秒内`);
     else if (Math.abs(t * fps - Math.round(t * fps)) >= 1e-6) errors.push(`${label}: ${t}s 没有对齐到 1/${fps} 帧栅格`);
@@ -170,10 +168,15 @@ export function validateTimelineData(timeline, { projectDir } = {}) {
       errors.push(`inline[${i}]: 主面板第 ${k.line} 行不存在`);
       return;
     }
-    const line = k.text === undefined ? raw.replace(/\t/g, " ".repeat(tabSize)) : raw;
-    if (!Number.isInteger(k.col) || !Number.isInteger(k.len) || k.col < 0 || k.len <= 0 || k.col + k.len > line.length) {
+    // 旧时间轴按展开 Tab 后的列号定位。只计算长度，避免按用户给定的 tabSize 分配字符串。
+    let length = raw.length;
+    if (k.text === undefined) {
+      if (!Number.isSafeInteger(tabSize) || tabSize < 1) return;
+      for (const ch of raw) if (ch === "\t") length += tabSize - 1;
+    }
+    if (!Number.isInteger(k.col) || !Number.isInteger(k.len) || k.col < 0 || k.len <= 0 || k.col + k.len > length) {
       errors.push(`inline[${i}]: 第 ${k.line} 行选区 ${k.col}+${k.len} 无效`);
-    } else if (k.text !== undefined && line.slice(k.col, k.col + k.len) !== k.text) {
+    } else if (k.text !== undefined && raw.slice(k.col, k.col + k.len) !== k.text) {
       errors.push(`inline[${i}]: 第 ${k.line} 行框选内容与 ${JSON.stringify(k.text)} 不一致`);
     }
   });
@@ -203,8 +206,8 @@ export function validateTimelineData(timeline, { projectDir } = {}) {
   return { errors, warnings };
 }
 
-if (import.meta.main) {
-  const projectDir = path.resolve(process.argv[2] || ".");
+async function main() {
+  const { projectDir } = parseArgs(process.argv.slice(2));
   const timeline = JSON.parse(readFileSync(path.join(projectDir, "build", "timeline.json"), "utf8"));
   const { errors, warnings } = validateTimelineData(timeline, { projectDir });
   if (!errors.length) {
@@ -230,3 +233,5 @@ if (import.meta.main) {
     );
   }
 }
+
+if (import.meta.main) await runCli(main);

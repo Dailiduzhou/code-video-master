@@ -33,7 +33,7 @@ test("全量只清理帧及其临时文件，包括旧格式和超出片长的�
 
 test("局部只清理 [from,to) 内的临时帧，worker 和 repair 跳过清理", () => {
   const keep = ["frame_00000.png", "frame_00002.jpg", "frame_00002.jpg.tmp.1", middle];
-  const all = [...keep, middle + ".tmp.1"];
+  const all = [...keep, middle + ".tmp.1", middle + ".tmp.123.1"];
   for (const name of all) writeFileSync(file(name), "data");
   cleanFrameFiles({ ...options, repair: true });
   cleanFrameFiles({ ...options, isWorker: true });
@@ -69,6 +69,16 @@ test("重拍耗尽保留原文件和字节，不遗留临时帧", async () => {
   expect(attempts).toBe(10);
   expect(statSync(file(middle)).ino).toBe(ino);
   expect(readFileSync(file(middle))).toEqual(png(700));
+  expect(names()).toHaveLength(3);
+});
+
+test("同进程并发重拍同一帧使用独立临时文件，最终保留一张完整帧", async () => {
+  anomalousFrame();
+  const captures = [png(998), png(1002)];
+  const results = await Promise.allSettled(captures.map((buf) => repairBadFrames(options, async () => buf)));
+  expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+  const saved = readFileSync(file(middle));
+  expect(captures.some((buf) => saved.equals(buf))).toBe(true);
   expect(names()).toHaveLength(3);
 });
 
@@ -163,6 +173,7 @@ test("命令行拒绝无效整数、范围、未知、重复和缺值参数", ()
   }
   for (const args of [
     ["--from", "8", "--to", "7"], ["--from", "5", "--to", "5"], ["--to", "0"],
+    ["--repair", "--from", "2", "--to", "2"],
     ["--from", "11"], ["--to", "11"], ["--shards", "0"], ["--quality", "101"],
     ["--format", "gif"], ["--unknown"], ["--out"], ["--fast", "--fast"],
   ]) expect(() => parse(...args)).toThrow();

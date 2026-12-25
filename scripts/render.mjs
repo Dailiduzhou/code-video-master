@@ -11,29 +11,13 @@ import { open, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkLayout, closePage, openPage } from "./scene-page.mjs";
+import { parseArgs, runCli } from "./cli.mjs";
 
 export function parseRenderArgs(argv, total) {
-  const flags = new Map();
-  let project;
-  for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i];
-    if (!flag.startsWith("--")) {
-      if (project !== undefined || !flag.trim() || flag.includes("\0")) throw new Error(`无效参数：${flag}`);
-      project = flag;
-      continue;
-    }
-    if (flags.has(flag)) throw new Error(`重复参数：${flag}`);
-    if (["--worker", "--fast", "--repair"].includes(flag)) {
-      flags.set(flag, true);
-      continue;
-    }
-    if (!["--out", "--format", "--quality", "--shards", "--from", "--to"].includes(flag)) {
-      throw new Error(`未知参数：${flag}`);
-    }
-    const value = argv[++i];
-    if (!value?.trim() || value.startsWith("--") || value.includes("\0")) throw new Error(`${flag} 缺少参数值`);
-    flags.set(flag, value);
-  }
+  const { projectDir, flags } = parseArgs(argv, {
+    switches: ["--worker", "--fast", "--repair"],
+    values: ["--out", "--format", "--quality", "--shards", "--from", "--to"],
+  });
   function integer(name, fallback) {
     if (!flags.has(name)) return fallback;
     const value = flags.get(name);
@@ -47,12 +31,11 @@ export function parseRenderArgs(argv, total) {
   const format = flags.get("--format") ?? "png";
   const repair = flags.has("--repair");
   if (shards < 1) throw new Error("--shards 必须是正整数");
-  if (!Number.isSafeInteger(total) || total < 0 || from > to || to > total || (!repair && from === to)) {
+  if (!Number.isSafeInteger(total) || total <= 0 || from >= to || to > total) {
     throw new Error(`帧范围无效：--from ${from} --to ${to}（总帧数 ${total}）`);
   }
   if (!["png", "jpeg"].includes(format)) throw new Error("--format 仅支持 png 或 jpeg");
   if (quality > 100) throw new Error("--quality 必须是 0–100 的整数");
-  const projectDir = path.resolve(project ?? ".");
   return {
     projectDir, outDir: path.resolve(flags.get("--out") ?? path.join(projectDir, "build", "frames")),
     from, to, total, shards, quality, format, ext: format === "jpeg" ? "jpg" : "png",
@@ -75,8 +58,9 @@ export function cleanFrameFiles({ outDir, from, to, total, isWorker, repair }) {
   }
 }
 
+let tempSeq = 0;
 async function writeFrame(file, buf) {
-  const temp = `${file}.tmp.${process.pid}`;
+  const temp = `${file}.tmp.${process.pid}.${++tempSeq}`;
   const handle = await open(temp, "wx");
   try {
     try {
@@ -470,11 +454,4 @@ async function main() {
   await repairBadFrames({ ...options, extraFrames });
 }
 
-if (import.meta.main) {
-  try {
-    await main();
-  } catch (err) {
-    console.error(err.message);
-    if (!process.exitCode) process.exitCode = 1;
-  }
-}
+if (import.meta.main) await runCli(main);

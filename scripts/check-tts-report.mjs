@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
 // 读 TTS 工具的 report.json（GPT-SoVITS 的 gsv_srt.py / MLX 的 srt_timeline 都产出），
 // 找出被加速太多或溢出的字幕，给出该放宽到多少秒。
-//   bun scripts/check-tts-report.mjs <project-dir> --report <report.json>
+//   bun scripts/check-tts-report.mjs [project-dir] --report <report.json>
 // 报告里的 cue 按序号对应 script.yaml 的 segments 顺序。
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { parseArgs, runCli, UsageError } from "./cli.mjs";
 
 // 超过这个倍速，可懂度会明显下降（实测 1.22 倍时已经听不清）
 const SPEED_WARN = 1.15;
@@ -47,7 +48,7 @@ export function checkTtsReport(report, script) {
       const suggest = Math.ceil((natural + 0.2) * 10) / 10;
       fixes.push({ id, from: cue.slot, to: suggest });
       rows.push(
-        `  ${id.padEnd(6)} ${overflow ? "溢出" : "加速"}  slot ${cue.slot.toFixed(2)}s  音频 ${cue.duration.toFixed(2)}s  语速 ${cue.speed.toFixed(2)}×  → 建议 duration ≥ ${suggest}`,
+        `  ${String(id).padEnd(6)} ${overflow ? "溢出" : "加速"}  slot ${cue.slot.toFixed(2)}s  音频 ${cue.duration.toFixed(2)}s  语速 ${cue.speed.toFixed(2)}×  → 建议 duration ≥ ${suggest}`,
       );
     }
   }
@@ -55,13 +56,9 @@ export function checkTtsReport(report, script) {
 }
 
 function main() {
-  const projectDir = path.resolve(process.argv[2] || ".");
-  const i = process.argv.indexOf("--report");
-  if (i < 0 || !process.argv[i + 1]) {
-    console.error("用法：bun scripts/check-tts-report.mjs <project-dir> --report <report.json>");
-    process.exit(2);
-  }
-  const report = JSON.parse(readFileSync(path.resolve(process.argv[i + 1]), "utf8"));
+  const { projectDir, flags } = parseArgs(process.argv.slice(2), { values: ["--report"] });
+  if (!flags.has("--report")) throw new UsageError("缺少 --report 参数");
+  const report = JSON.parse(readFileSync(path.resolve(flags.get("--report")), "utf8"));
   const script = Bun.YAML.parse(readFileSync(path.join(projectDir, "script.yaml"), "utf8"));
   const { total, rows } = checkTtsReport(report, script);
   console.log(
@@ -80,11 +77,4 @@ function main() {
   process.exitCode = 1;
 }
 
-if (import.meta.main) {
-  try {
-    main();
-  } catch (err) {
-    console.error(`✗ ${err.message}`);
-    process.exitCode = 1;
-  }
-}
+if (import.meta.main) await runCli(main, "bun scripts/check-tts-report.mjs [project-dir] --report <report.json>");

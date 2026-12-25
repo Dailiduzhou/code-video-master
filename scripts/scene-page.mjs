@@ -185,7 +185,7 @@ export async function openPage(timeline, { check = true, onShutdown } = {}) {
       height: timeline.style.layout.stageH,
       deviceScaleFactor: timeline.meta.scale,
     });
-    await page.evaluateOnNewDocument(`window.__TIMELINE = ${JSON.stringify(timeline)};`);
+    await page.evaluateOnNewDocument((tl) => { window.__TIMELINE = tl; }, timeline);
     await page.goto(new URL("../assets/template/index.html", import.meta.url).href);
     const errors = await page.evaluate(async (check) => {
       const { codeFs, subFs } = window.__TIMELINE.style.layout;

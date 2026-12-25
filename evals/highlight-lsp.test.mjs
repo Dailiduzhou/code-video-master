@@ -1,11 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { Language, Parser } from "web-tree-sitter";
 import { highlightBlock, readBlock } from "../scripts/build-highlight.mjs";
+import { buildTimeline } from "../scripts/build-timeline.mjs";
 import { requestTokens } from "../scripts/lsp.mjs";
 
 function frame(message) {
@@ -27,7 +29,7 @@ async function request(onMessage, timeoutMs = 1000) {
     proc.stdin.on("data", (chunk) => {
       const [header, body] = chunk.toString().split("\r\n\r\n");
       expect(header).toBe("Content-Length: " + Buffer.byteLength(body));
-      onMessage(JSON.parse(body), proc);
+      onMessage(JSON.parse(body), proc, cwd);
     });
     return proc;
   }
@@ -178,5 +180,93 @@ test("Go 示例使用真实 Tab，语法树无 ERROR", async () => {
   } finally {
     tree.delete();
     parser.delete();
+  }
+});
+
+test("LSP 工作区与文档 URI 正确编码空格、#、% 和中文", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "路径 #%-"));
+  const previous = process.env.TMPDIR;
+  const uris = [];
+  try {
+    process.env.TMPDIR = dir;
+    let root;
+    await request((msg, proc, cwd) => {
+      root = cwd;
+      if (msg.method === "initialize") {
+        uris.push(msg.params.rootUri);
+        proc.stdout.write(frame(init));
+      } else if (msg.params?.textDocument) {
+        uris.push(msg.params.textDocument.uri);
+        if (msg.id) proc.stdout.write(frame({ id: msg.id, result: { data: [0, 0, 1, 0, 0] } }));
+      }
+    });
+    expect(root).toStartWith(dir);
+    const uri = pathToFileURL(join(root, "main.cpp")).href;
+    expect(uris).toEqual([pathToFileURL(root).href, uri, uri]);
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("LSP 拒绝超大或格式错误的 Content-Length，不等待消息体", async () => {
+  for (const length of ["67108865", "9007199254740993", "10x", "-1", "1\r\nContent-Length: 2"]) {
+    await expect(request((_, proc) => {
+      proc.stdout.write(`Content-Length: ${length}\r\n\r\n`);
+    })).rejects.toThrow("Content-Length");
+  }
+  await expect(request((_, proc) => proc.stdout.write("x".repeat(9000)))).rejects.toThrow("消息头");
+});
+
+test("语义 token 跳过未知类型后保留相对位置，忽略尾部残缺记录", async () => {
+  const tokens = await request((msg, proc) => {
+    if (msg.method === "initialize") proc.stdout.write(frame(init));
+    if (msg.method === "textDocument/semanticTokens/full") {
+      const data = [1, 1, 1, 99, 0, 0, 1, 1, 1, 1, 0, 0, 2, 0];
+      proc.stdout.write(frame({ id: msg.id, result: { data } }));
+    }
+  });
+  expect(tokens).toEqual([{ line: 2, col: 2, len: 1, type: "method", mods: ["readonly"] }]);
+});
+
+test("代码块拒绝非字符串和目录，文件、源码与直接高亮统一换行后可内联定位", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lines-"));
+  try {
+    const read = (decl) => readBlock(root, { lang: "yaml", ...decl }, "main");
+    for (const source of [false, 123, null]) expect(() => read({ source })).toThrow("source");
+    for (const file of [false, 123, "  ", null]) expect(() => read({ file })).toThrow("file");
+    expect(() => read({ file: "." })).toThrow("普通文件");
+    const source = "a: 1\r\nb: true\rc: 2";
+    const code = "a: 1\nb: true\nc: 2";
+    writeFileSync(join(root, "example.yaml"), source);
+    expect(read({ file: "example.yaml" }).code).toBe(code);
+    expect(read({ source }).code).toBe(code);
+    const main = await highlightBlock(source, "yaml", { semantic: false });
+    expect(main).toEqual(await highlightBlock(code, "yaml", { semantic: false }));
+    const tl = buildTimeline({
+      highlight: { blocks: { main } },
+      script: { segments: [{ id: "s", duration: 1, inline: { line: 2, text: "true" } }] },
+    });
+    expect(tl.tracks.inline[0]).toMatchObject({ line: 2, col: 3, len: 4 });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("并发与后续高亮共用同一语法的 Language", async () => {
+  const load = spyOn(Language, "load");
+  try {
+    const highlight = () => highlightBlock("package main", "go", { semantic: false });
+    const [a, b] = await Promise.all([highlight(), highlight()]);
+    expect(a.segments[0].length).toBeGreaterThan(0);
+    expect(b).toEqual(a);
+    // 其他测试可能已预热 Go 语法。
+    const calls = load.mock.calls.length;
+    expect(calls).toBeLessThanOrEqual(1);
+    expect(await highlight()).toEqual(a);
+    expect(load).toHaveBeenCalledTimes(calls);
+  } finally {
+    load.mockRestore();
   }
 });

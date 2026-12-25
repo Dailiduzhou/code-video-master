@@ -4,8 +4,9 @@
 //
 // 时间轴是渲染器和 TTS 的共同契约：渲染器逐帧采样轨道，TTS 用 tts.srt。
 // 所有轨道时间都对齐到 1/fps 帧栅格。
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { parseArgs, runCli } from "./cli.mjs";
 
 // ---- 风格与版式（逻辑像素 1280×720，渲染时按 scale 放大）-----------------
 export const STYLE = {
@@ -46,15 +47,79 @@ function snap(t, fps) {
   return Math.round(t * fps) / fps;
 }
 
-// script.yaml 的 style: 深度合并到默认风格上（数组整体替换，不逐项合并）
-function deepMerge(base, override) {
-  const out = { ...base };
-  for (const [k, v] of Object.entries(override ?? {})) {
-    const b = base[k];
-    const mergeable = (x) => x && typeof x === "object" && !Array.isArray(x);
-    out[k] = mergeable(v) && mergeable(b) ? deepMerge(b, v) : v;
+const positive = (n) => Number.isFinite(n) && n > 0;
+const nonNegative = (n) => Number.isFinite(n) && n >= 0;
+
+function plainObject(value) {
+  if (!value || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+// 只修改本次构建的默认风格副本。数组整体替换，不逐项合并。
+function deepMerge(base, override, label = "style") {
+  if (!plainObject(override)) throw new Error(`${label} 必须是普通对象`);
+  for (const [k, v] of Object.entries(override)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    if (Object.hasOwn(base, k) && plainObject(base[k])) deepMerge(base[k], v, `${label}.${k}`);
+    else base[k] = v;
   }
-  return out;
+  return base;
+}
+
+export function styleErrors(style) {
+  const errors = [];
+  for (const section of Object.keys(STYLE)) {
+    if (!plainObject(style?.[section])) errors.push(`style.${section} 必须是普通对象`);
+  }
+  const { layout, focus, timing } = style ?? {};
+  if (plainObject(layout)) {
+    for (const name of [
+      "stageW", "stageH", "codeFs", "lineH", "cardFs", "cardLineRatio", "subH", "subFs", "chipFs", "chipH",
+    ]) {
+      if (!positive(layout[name])) errors.push(`style.layout.${name} 必须是有限正数`);
+    }
+    for (const name of [
+      "margin", "radius", "boxPad", "subPadX", "subRadius", "chipPadX", "chipGap", "panelTop",
+      "firstLineY", "codeX0", "gutterRight", "termTop", "termX0", "cardX0", "cardFirstY", "subY",
+    ]) {
+      if (!nonNegative(layout[name])) errors.push(`style.layout.${name} 必须是有限非负数`);
+    }
+    if (!Number.isSafeInteger(layout.tabSize) || layout.tabSize < 1) errors.push("style.layout.tabSize 必须是正整数");
+    for (const name of ["panelBottom", "panelBottomOpen"]) {
+      if (!Number.isFinite(layout[name]) || layout[name] <= layout.panelTop) {
+        errors.push(`style.layout.${name} 必须是大于 panelTop 的有限数`);
+      }
+    }
+    const box = layout.cardBox;
+    if (!Array.isArray(box) || box.length !== 4 || !box.every(Number.isFinite) || !(box[2] > box[0] && box[3] > box[1])) {
+      errors.push("style.layout.cardBox 必须是四个有限数 [x1, y1, x2, y2]，且 x2 > x1、y2 > y1");
+    }
+  }
+  if (plainObject(focus)) {
+    if (!Number.isFinite(focus.centerY)) errors.push("style.focus.centerY 必须是有限数");
+    if (!nonNegative(focus.secPerPx)) errors.push("style.focus.secPerPx 必须是有限非负数");
+    if (typeof focus.ease !== "string" || !Object.hasOwn(EASING, focus.ease)) errors.push("style.focus.ease 不受支持");
+  }
+  if (plainObject(timing)) {
+    for (const name of Object.keys(STYLE.timing)) {
+      if (!nonNegative(timing[name])) errors.push(`style.timing.${name} 必须是有限非负数`);
+    }
+  }
+  return errors;
+}
+
+export function blockErrors(blocks) {
+  if (!plainObject(blocks)) return ["blocks 必须是对象"];
+  const errors = [];
+  if (!Object.hasOwn(blocks, "main")) errors.push("blocks.main.lines 缺少主面板代码行");
+  for (const [name, block] of Object.entries(blocks)) {
+    if (!Array.isArray(block?.lines) || !block.lines.every((line) => typeof line === "string")) {
+      errors.push(`blocks.${name}.lines 必须是字符串数组`);
+    }
+    if (!Array.isArray(block?.segments)) errors.push(`blocks.${name}.segments 必须是数组`);
+  }
+  return errors;
 }
 
 export function focusScroll(from, to, style = STYLE, centerY = style.focus.centerY) {
@@ -172,9 +237,15 @@ function addHighlight(keys, active, block, step, timing) {
 }
 
 function findInline(block, spec, segId) {
+  if (typeof spec !== "string" && !plainObject(spec)) {
+    throw new Error(`段落 ${segId}: inline 必须是字符串或普通对象`);
+  }
   const { text, line, occurrence } = typeof spec === "string" ? { text: spec } : spec;
   const label = `段落 ${segId}: 内联文本 ${JSON.stringify(text)}`;
   if (typeof text !== "string" || !text.trim()) throw new Error(`${label} 不能为空`);
+  if (line !== undefined && (!Number.isInteger(line) || line < 1 || line > block.lines.length)) {
+    throw new Error(`${label} 的 inline.line 必须是 1 到 ${block.lines.length} 的整数`);
+  }
   const hits = [];
   block.lines.forEach((raw, i) => {
     if (line !== undefined && line !== i + 1) return;
@@ -190,14 +261,15 @@ function findInline(block, spec, segId) {
   return hits[n - 1];
 }
 
-const positive = (n) => Number.isFinite(n) && n > 0;
-
 export function buildTimeline({ script, highlight, durations = {} }) {
   if (!Array.isArray(script?.segments) || !script.segments.length) throw new Error("script.segments 必须是非空数组");
   const { width = 1920, height = 1080, fps = 60 } = script.spec ?? {};
-  const style = deepMerge(STYLE, script.style);
-  const { stageW, stageH } = style.layout ?? {};
-  for (const [name, value] of Object.entries({ width, height, fps, stageW, stageH })) {
+  const { style: overrides = {} } = script;
+  const style = deepMerge(structuredClone(STYLE), overrides);
+  const invalidStyle = styleErrors(style);
+  if (invalidStyle.length) throw new Error(invalidStyle.join("，"));
+  const { stageW, stageH } = style.layout;
+  for (const [name, value] of Object.entries({ width, height, fps })) {
     if (!positive(value)) throw new Error(`${name} 必须是有限正数`);
   }
   if (!Number.isInteger(width) || !Number.isInteger(height)) throw new Error("width 和 height 必须是正整数");
@@ -205,13 +277,11 @@ export function buildTimeline({ script, highlight, durations = {} }) {
   if (!positive(scale) || Math.abs(scale - height / stageH) > 1e-4) {
     throw new Error(`宽高比不匹配：输出 ${width}×${height}，舞台 ${stageW}×${stageH}`);
   }
-  if (typeof style.focus?.ease !== "string" || !Object.hasOwn(EASING, style.focus.ease)) {
-    throw new Error(`不支持的 style.focus.ease：${style.focus?.ease}`);
-  }
+  const invalidBlocks = blockErrors(plainObject(highlight) ? highlight.blocks : undefined);
+  if (invalidBlocks.length) throw new Error(`highlight.${invalidBlocks.join("，")}`);
   const blocks = Object.fromEntries(
     Object.entries(highlight.blocks).map(([name, { lang, lines, segments }]) => [name, { lang, lines, segments }]),
   );
-  if (!Array.isArray(blocks.main?.lines)) throw new Error("缺少主面板代码行 blocks.main.lines");
   const ids = new Set();
   const tracks = { scroll: [], cardScroll: [], highlight: [], inline: [], terminal: [], card: [], cardBox: [], subtitle: [] };
   const terminalGroups = [];
@@ -226,6 +296,11 @@ export function buildTimeline({ script, highlight, durations = {} }) {
     }
     if (ids.has(seg.id)) throw new Error(`段落 id 重复：${seg.id}`);
     ids.add(seg.id);
+    for (const field of ["text", "say"]) {
+      if (seg[field] !== undefined && typeof seg[field] !== "string") {
+        throw new Error(`段落 ${seg.id}: ${field} 必须是字符串`);
+      }
+    }
     const next = script.segments[index + 1];
     const rawDur = Object.hasOwn(durations, seg.id) ? durations[seg.id] : seg.duration;
     if (!positive(rawDur)) throw new Error(`段落 ${seg.id}: duration 必须是有限正数`);
@@ -247,7 +322,7 @@ export function buildTimeline({ script, highlight, durations = {} }) {
     // ---- 聚焦 → 高亮关键帧 + 滚动 ----
     const blockName = FOCUS_BLOCK;
     const block = blocks[blockName];
-    const hit = seg.inline == null ? null : findInline(block, seg.inline, seg.id);
+    const hit = seg.inline === undefined ? null : findInline(block, seg.inline, seg.id);
     const steps = focusSteps(seg.focus, block, seg.id, start, end, fps);
     const panelBottom = seg.terminal ? style.layout.panelBottomOpen : style.layout.panelBottom;
     if (hit && !steps.length) {
@@ -424,8 +499,8 @@ export function loadDurations(durFile) {
   return durations;
 }
 
-async function main() {
-  const projectDir = path.resolve(process.argv[2] || ".");
+function main() {
+  const { projectDir } = parseArgs(process.argv.slice(2));
   const script = Bun.YAML.parse(readFileSync(path.join(projectDir, "script.yaml"), "utf8"));
   const highlight = JSON.parse(readFileSync(path.join(projectDir, "build", "highlight.json"), "utf8"));
 
@@ -436,6 +511,7 @@ async function main() {
 
   const timeline = buildTimeline({ script, highlight, durations });
   const buildDir = path.join(projectDir, "build");
+  mkdirSync(buildDir, { recursive: true });
   writeFileSync(path.join(buildDir, "timeline.json"), JSON.stringify(timeline, null, 1));
   writeFileSync(path.join(buildDir, "subtitles.srt"), toSrt(timeline, "plain"));
   writeFileSync(path.join(buildDir, "tts.srt"), toSrt(timeline, "say"));
@@ -446,4 +522,4 @@ async function main() {
   );
 }
 
-if (import.meta.main) await main();
+if (import.meta.main) await runCli(main);

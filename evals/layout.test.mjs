@@ -144,3 +144,28 @@ test("非法 palette 键和 token 类名不注入样式或属性，未着色代�
     await closePage(handle);
   }
 }, 15000);
+
+test("短段落结束后内联框从实际透明度单调淡出，倒序取帧一致", async () => {
+  const text = 'foo("</script> # % 中文")';
+  const tl = timeline([text], [{ duration: 0.1 }, { duration: 0.1, inline: "foo" }, {}]);
+  const handle = await openPage(tl);
+  try {
+    const { source, opacity } = await handle.page.evaluate(() => {
+      const box = document.querySelector(".inline");
+      const opacity = [0, 0.1, 0.2, 0.21, 0.25, 0.35, 0.5, 0.2].map((t) => {
+        window.renderAt(t);
+        return Number(box.style.opacity);
+      });
+      return { source: document.querySelector(".code").textContent, opacity };
+    });
+    expect(source).toBe(text);
+    expect(opacity.slice(0, 2)).toEqual([0, 0]);
+    const fadeOut = opacity.slice(2, -1);
+    expect(fadeOut[0]).toBeCloseTo((1 - Math.cos(Math.PI / 4)) / 2);
+    for (let i = 1; i < fadeOut.length; i++) expect(fadeOut[i]).toBeLessThan(fadeOut[i - 1]);
+    expect(fadeOut.at(-1)).toBe(0);
+    expect(opacity.at(-1)).toBe(fadeOut[0]);
+  } finally {
+    await closePage(handle);
+  }
+}, 15000);
