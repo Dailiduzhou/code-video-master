@@ -4,6 +4,7 @@
 // 有 error 时退出码为 1。
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { checkLayout } from "./scene-page.mjs";
 
 const projectDir = path.resolve(process.argv[2] || ".");
 const timeline = JSON.parse(readFileSync(path.join(projectDir, "build", "timeline.json"), "utf8"));
@@ -53,11 +54,16 @@ for (const name of ["scroll", "cardScroll"]) {
 
 // 内联框越界
 tracks.inline.forEach((k, i) => {
-  const block = blocks[k.block];
-  const line = block?.lines[k.line - 1];
-  if (line === undefined) errors.push(`inline[${i}]: 第 ${k.line} 行不存在`);
-  else if (k.col + k.len > line.replace(/\t/g, "    ").length) {
-    errors.push(`inline[${i}]: 列 ${k.col}+${k.len} 超出第 ${k.line} 行长度`);
+  const raw = blocks[k.block]?.lines[k.line - 1];
+  if (k.block !== "main" || !Number.isInteger(k.line) || raw === undefined) {
+    errors.push(`inline[${i}]: 主面板第 ${k.line} 行不存在`);
+    return;
+  }
+  const line = k.text === undefined ? raw.replace(/\t/g, " ".repeat(timeline.style.layout.tabSize)) : raw;
+  if (!Number.isInteger(k.col) || !Number.isInteger(k.len) || k.col < 0 || k.len <= 0 || k.col + k.len > line.length) {
+    errors.push(`inline[${i}]: 第 ${k.line} 行选区 ${k.col}+${k.len} 无效`);
+  } else if (k.text !== undefined && line.slice(k.col, k.col + k.len) !== k.text) {
+    errors.push(`inline[${i}]: 第 ${k.line} 行框选内容与 ${JSON.stringify(k.text)} 不一致`);
   }
 });
 
@@ -83,6 +89,14 @@ tracks.terminal.forEach((k, i) => {
 tracks.card.forEach((k, i) => {
   if (!blocks[k.block]) errors.push(`card[${i}]: 代码块 ${k.block} 不存在`);
 });
+
+if (!errors.length) {
+  try {
+    await checkLayout(timeline);
+  } catch (err) {
+    errors.push(`排版检查失败：${err.message}`);
+  }
+}
 
 for (const w of warnings) console.warn(`⚠ ${w}`);
 for (const e of errors) console.error(`✗ ${e}`);

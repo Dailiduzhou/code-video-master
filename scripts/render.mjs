@@ -2,16 +2,12 @@
 // 按时间轴逐帧截图。状态是 t 的纯函数，所以可以分片并行。
 //   bun scripts/render.mjs <project-dir> [--shards N] [--from F] [--to F] [--out DIR]
 //                          [--format png|jpeg] [--quality 95] [--fast] [--repair]
-import puppeteer from "puppeteer-core";
 import { spawn } from "node:child_process";
-import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const templateDir = path.join(here, "..", "assets", "template");
+import { checkLayout, closePage, openPage } from "./scene-page.mjs";
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
@@ -35,7 +31,6 @@ if (format === "jpeg" && (!Number.isInteger(quality) || quality < 0 || quality >
 const fast = process.argv.includes("--fast");
 const ext = format === "jpeg" ? "jpg" : "png";
 const isWorker = process.argv.includes("--worker");
-const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const framePath = (f) => path.join(outDir, `frame_${String(f).padStart(5, "0")}.${ext}`);
 
 const shotOptions = {
@@ -47,96 +42,6 @@ const shotOptions = {
 
 // 坏帧体积阈：PNG 帧间差异小；JPEG 编码噪声大，放宽
 const sizeTol = format === "jpeg" ? { neighbor: 0.02, bad: 0.06, repair: 0.03 } : { neighbor: 0.005, bad: 0.02, repair: 0.01 };
-
-const CHROME_ARGS = [
-  "--force-device-scale-factor=1",
-  "--hide-scrollbars",
-  "--mute-audio",
-  "--no-proxy-server",
-  "--disable-component-update",
-  "--disable-background-networking",
-  "--disable-sync",
-  "--no-first-run",
-  "--no-default-browser-check",
-  "--disable-extensions",
-  "--disable-default-apps",
-  "--disable-features=OptimizationGuideModelDownloading,Translate,MediaRouter,CalculateNativeWinOcclusion",
-  "--disable-background-timer-throttling",
-  "--disable-renderer-backgrounding",
-  "--disable-backgrounding-occluded-windows",
-  // 确定性合成：降低「3×3 平铺」半成品帧概率
-  "--run-all-compositor-stages-before-draw",
-  "--disable-threaded-animation",
-  "--disable-threaded-scrolling",
-  "--disable-checker-imaging",
-  "--disable-new-content-rendering-timeout",
-  "--disable-partial-raster",
-];
-
-const profileRoot = path.join(tmpdir(), `code-video-master-${process.getuid?.() ?? "user"}`);
-const profileTemplate = path.join(profileRoot, "template");
-
-function launch(userDataDir) {
-  return puppeteer.launch({ executablePath: chrome, headless: true, userDataDir, pipe: true, args: CHROME_ARGS });
-}
-
-async function ensureProfileTemplate() {
-  if (existsSync(profileTemplate)) return;
-  mkdirSync(profileRoot, { recursive: true, mode: 0o700 });
-  const dir = mkdtempSync(path.join(profileRoot, "warm-"));
-  try {
-    const browser = await launch(dir);
-    try {
-      const page = await browser.newPage();
-      await page.goto("about:blank");
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-    } finally {
-      await browser.close();
-    }
-    // 只发布预热完成的目录；并发启动时复用先完成的模板。
-    try {
-      renameSync(dir, profileTemplate);
-    } catch (err) {
-      if (!existsSync(profileTemplate)) throw err;
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function openPage() {
-  await ensureProfileTemplate();
-  const dir = mkdtempSync(path.join(profileRoot, "worker-"));
-  const cleanup = () => rmSync(dir, { recursive: true, force: true });
-  let browser;
-  try {
-    cpSync(profileTemplate, dir, { recursive: true, mode: constants.COPYFILE_FICLONE });
-    browser = await launch(dir);
-    const page = await browser.newPage();
-    await page.setViewport({
-      width: timeline.style.layout.stageW,
-      height: timeline.style.layout.stageH,
-      deviceScaleFactor: meta.scale,
-    });
-    await page.evaluateOnNewDocument(`window.__TIMELINE = ${JSON.stringify(timeline)};`);
-    await page.goto(`file://${path.join(templateDir, "index.html")}`);
-    await page.evaluate(async (fs) => {
-      await document.fonts.load(`${fs.code}px "JetBrains Mono"`);
-      await document.fonts.load(`${fs.sub}px "PingFang SC"`);
-      await document.fonts.ready;
-    }, { code: timeline.style.layout.codeFs, sub: timeline.style.layout.subFs });
-    return { browser, page, cleanup };
-  } catch (e) {
-    await browser?.close().catch(() => {});
-    cleanup();
-    throw e;
-  }
-}
-
-async function closePage({ browser, cleanup }) {
-  await browser.close().catch(() => {});
-  cleanup();
-}
 
 // 等两次 rAF，让合成器把新状态真正画出来再截（能把坏帧率降到约 1/3）
 const settle = (page) =>
@@ -184,7 +89,7 @@ function findBadFrames() {
 async function repairBadFrames() {
   const bad = findBadFrames();
   if (!bad.length) return;
-  const handle = await openPage();
+  const handle = await openPage(timeline);
   const { page } = handle;
   try {
     const stillBad = [];
@@ -215,9 +120,9 @@ if (process.argv.includes("--repair")) {
 
 if (shards > 1) {
   // 分片并行：每个 worker 是一个独立浏览器进程，帧号是全局的，互不重叠
+  await checkLayout(timeline);
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
-  await ensureProfileTemplate();
   const per = Math.ceil((to - from) / shards);
   const jobs = [];
   for (let i = 0; i < shards; i += 1) {
@@ -254,7 +159,7 @@ if (shards > 1) {
 }
 
 mkdirSync(outDir, { recursive: true });
-const handle = await openPage();
+const handle = await openPage(timeline, { check: !isWorker });
 const { page } = handle;
 const started = Date.now();
 const stats = { render: 0, settle: 0, shot: 0 };

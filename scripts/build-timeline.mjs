@@ -130,20 +130,23 @@ function normalizeFocus(focus) {
   return list.map((f) => ({ at: f.at ?? 0, from: f.from, to: f.to ?? f.from }));
 }
 
-function findInline(block, spec, segId, style = STYLE) {
-  const text = typeof spec === "string" ? spec : spec.text;
-  const wanted = typeof spec === "string" ? null : spec.line;
-  const tab = " ".repeat(style.layout.tabSize);
+function findInline(block, spec, segId) {
+  const { text, line, occurrence } = typeof spec === "string" ? { text: spec } : spec;
+  const label = `段落 ${segId}: 内联文本 ${JSON.stringify(text)}`;
+  if (typeof text !== "string" || !text.trim()) throw new Error(`${label} 不能为空`);
   const hits = [];
   block.lines.forEach((raw, i) => {
-    const col = raw.replace(/\t/g, tab).indexOf(text);
-    if (col >= 0) hits.push({ line: i + 1, col, len: text.length });
+    if (line !== undefined && line !== i + 1) return;
+    for (let col = raw.indexOf(text); col >= 0; col = raw.indexOf(text, col + text.length)) {
+      hits.push({ line: i + 1, col, len: text.length, text });
+    }
   });
-  if (!hits.length) throw new Error(`段落 ${segId}: 找不到内联文本 ${JSON.stringify(text)}`);
-  if (hits.length > 1 && wanted === null) {
-    throw new Error(`段落 ${segId}: 内联文本出现在第 ${hits.map((h) => h.line).join("/")} 行，请用 { text, line } 指定`);
-  }
-  return wanted === null ? hits[0] : hits.find((h) => h.line === wanted) ?? hits[0];
+  if (!hits.length) throw new Error(`${label} ${line === undefined ? "不存在" : `不在第 ${line} 行`}`);
+  if (hits[0].line !== hits.at(-1).line) throw new Error(`${label} 出现在多行，请指定 line`);
+  if (hits.length > 1 && occurrence === undefined) throw new Error(`${label} 在第 ${hits[0].line} 行重复，请指定 occurrence`);
+  const n = occurrence ?? 1;
+  if (!Number.isInteger(n) || !hits[n - 1]) throw new Error(`${label} 没有第 ${n} 次匹配`);
+  return hits[n - 1];
 }
 
 export function buildTimeline({ script, highlight, durations = {} }) {
@@ -188,10 +191,16 @@ export function buildTimeline({ script, highlight, durations = {} }) {
 
     // ---- 聚焦 → 高亮关键帧 + 滚动 ----
     const blockName = FOCUS_BLOCK;
+    const block = blocks[blockName];
+    const hit = seg.inline == null ? null : findInline(block, seg.inline, seg.id);
     const steps = normalizeFocus(seg.focus);
+    const panelBottom = seg.terminal ? style.layout.panelBottomOpen : style.layout.panelBottom;
+    if (hit && !steps.length) {
+      const target = boundedScroll(hit.line, hit.line, block.lines.length, style, panelBottom);
+      addScroll(tracks.scroll, start, target, style.focus, { instant: start === 0 });
+    }
     for (const step of steps) {
       const at = snap(start + step.at, fps);
-      const block = blocks[blockName];
       if (step.to > block.lines.length) {
         problems.push(`段落 ${seg.id}: 聚焦到第 ${step.to} 行，但 ${blockName} 只有 ${block.lines.length} 行`);
       }
@@ -204,7 +213,6 @@ export function buildTimeline({ script, highlight, durations = {} }) {
       });
       active.set(blockName, true);
 
-      const panelBottom = seg.terminal ? style.layout.panelBottomOpen : style.layout.panelBottom;
       const target = boundedScroll(step.from, step.to, block.lines.length, style, panelBottom);
       addScroll(tracks.scroll, at, target, style.focus, { instant: at === 0 });
     }
@@ -241,15 +249,12 @@ export function buildTimeline({ script, highlight, durations = {} }) {
     }
 
     // ---- 内联框 ----
-    if (seg.inline) {
-      const hit = findInline(blocks[blockName], seg.inline, seg.id, style);
+    if (hit) {
       tracks.inline.push({
         block: blockName,
         at: start,
         until: end,
-        line: hit.line,
-        col: hit.col,
-        len: hit.len,
+        ...hit,
         fadeIn: style.timing.fadeIn,
         fadeOut: style.timing.fadeOut,
       });

@@ -45,7 +45,20 @@ html, body { margin: 0; padding: 0; background: #1e222a; }
   color: var(--id);
 }
 .gut { width: calc(var(--gutter-right) - var(--margin)); text-align: right; color: var(--gut); flex: none; }
-#codePanel .code { padding-left: calc(var(--code-x0) - var(--gutter-right)); flex: none; }
+#codeInner .line { right: 0; }
+.code-viewport {
+  flex: 1;
+  overflow: hidden;
+  margin-left: calc(var(--code-x0) - var(--gutter-right) - var(--box-pad));
+}
+.code-viewport .code {
+  display: block;
+  position: relative;
+  isolation: isolate;
+  width: max-content;
+  height: var(--line-h);
+  left: calc(var(--box-pad) - var(--pan-x, 0px));
+}
 
 .hl { position: absolute; left: 0; width: 100%; opacity: 0; }
 .hl-fill { position: absolute; inset: 0; background: var(--band); }
@@ -53,6 +66,9 @@ html, body { margin: 0; padding: 0; background: #1e222a; }
 
 .inline {
   position: absolute;
+  top: 0;
+  height: var(--line-h);
+  z-index: -1;
   border: 1.5px solid var(--box);
   border-radius: 4px;
   background: color-mix(in srgb, var(--accent) 10%, transparent);
@@ -69,7 +85,16 @@ html, body { margin: 0; padding: 0; background: #1e222a; }
   background: var(--panel);
   overflow: hidden;
 }
-#termPanel .line { left: calc(var(--term-x0) - var(--margin)); color: var(--term); }
+#termPanel .line {
+  position: relative;
+  display: block;
+  height: auto;
+  min-height: var(--line-h);
+  padding: 0 18px 0 calc(var(--term-x0) - var(--margin));
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  color: var(--term);
+}
 
 #card {
   position: absolute;

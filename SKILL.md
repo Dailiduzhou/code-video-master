@@ -14,7 +14,7 @@ TTS 不在技能范围内——时间轴是给你跑 TTS 用的，跑完把时�
 cd <技能目录>            # 依赖已随仓库装好（bun install）
 bun scripts/build-highlight.mjs  <project>   # 1. tree-sitter + 语言服务器 → 着色分段
 bun scripts/build-timeline.mjs  <project>   # 2. script.yaml → timeline.json + subtitles.srt
-bun scripts/validate-timeline.mjs <project>  # 3. 自检（帧对齐 / 越界 / 重叠）
+bun scripts/validate-timeline.mjs <project>  # 3. 自检（帧对齐 / Chrome 实测内联框与字幕宽度）
 bun scripts/render.mjs           <project>   # 4. 逐帧截图 → build/frames/（--shards N 并行；--fast 单拍；--format jpeg --quality 90；--repair 只复检已有帧）
 # 5. 编码：用 ffmpeg-skill 的 sequence.py
 python3 <ffmpeg-skill>/scripts/sequence.py --dir <project>/build/frames \
@@ -66,7 +66,8 @@ segments:
   估错了改脚本比改代码便宜。**宁可估宽**：TTS 的 `--fit` 会加速塞进槽位，
   实测 1.22 倍以上可懂度明显下降，1.30 倍是上限，超了直接溢出。
 - **节拍挂在字幕段落上**，不要手写绝对秒数。这样 TTS 时长回灌后，高亮和滚动自动跟着重新对时。
-- **聚焦区间用行号**（1 起始，可跨多行），内联框用**文本**而不是列号。
+- **聚焦区间用行号**（1 起始，可跨多行），内联框用**文本**而不是列号。重复匹配时指定 `line` 和 `occurrence`（均从 1 起）。
+- 字幕保持单行。校验器报告超宽时拆分字幕段落并重建时间轴，不要缩小全片字号。
 - **改风格只改两处**：全局默认是 `scripts/build-timeline.mjs` 的 `STYLE`；单个工程用 `script.yaml` 的
   `style:` 深度合并覆盖（数组整体替换，见 `references/style.md`）。不要散着改 CSS。
 - **编码交给 ffmpeg-skill**（`sequence.py` / `join.py`），不要自己拼 ffmpeg 命令。

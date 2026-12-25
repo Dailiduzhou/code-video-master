@@ -65,7 +65,7 @@ segments:
 | `scroll` | `{at, from, to, dur, ease}` | 代码面板滚动量（逻辑像素） |
 | `cardScroll` | `{block, at, from, to, dur, ease}` | 每张卡片独立的滚动量（逻辑像素） |
 | `highlight` | `{block, at, from, to, fadeIn}` / `{block, at, from, to, morph}` / `{block, at, fadeOut}` | 某个代码块的高亮色带 |
-| `inline` | `{block, at, until, line, col, len, fadeIn, fadeOut}` | 内联高亮框 |
+| `inline` | `{block, at, until, line, col, len, text, fadeIn, fadeOut}` | 内联高亮框 |
 | `terminal` | `{at, dur, open/out}` / `{at, group}` / `{at, group, line, dur}` / `{at, group, highlight, dur}` | 面板滑入滑出、切换 `terminal.groups` 内容、逐行显示与高亮 |
 | `card` | `{at, dur, block}` / `{at, dur, block, out}` | 某张卡片的内容淡入 / 淡出（背景同时模糊压暗） |
 | `cardBox` | `{at, dur}` / `{at, dur, out}` | 卡片框淡入 / 淡出；连续多张卡片只算一次出现 |
@@ -73,6 +73,8 @@ segments:
 
 色带在同一代码块上连续出现时用 `morph`（滑动/生长），第一次出现用 `fadeIn`，
 段落结束且下一段不接着高亮时补一个 `fadeOut`。
+
+终端按原字号自动换行，保留空格、Tab 和手动换行。`reveal` 和 `highlight` 仍按 `terminal.lines` 的原始条目计数，折行后的内容一起显示和高亮。超出字幕上方可见区域时，终端滚动到新输出或高亮条目。
 
 ## 卡片
 
@@ -84,6 +86,8 @@ segments:
 - 卡片按最长行缩小字号，行高随字号等比调整。`blocks[名称].cardLayout` 保存实际字号、行高和首行顶部偏移，供排版、高亮与滚动共用
 
 ## 聚焦滚动
+
+主面板的 `inline` 目标超出右侧时，代码和框一起横滚，行号固定；目标在视口内时无需横滚。只有 `inline` 而没有 `focus` 时，也会纵向定位到目标行。指定了 `focus` 时，须保证内联框在聚焦范围附近。
 
 主面板把聚焦区间尽量移到 `focus.centerY`，卡片按自身高度居中。滚动不越过内容首尾；终端滑入滑出时，主面板按实际可见高度限制滚动量。
 
@@ -127,4 +131,6 @@ segments:
 ## 校验
 
 `scripts/validate-timeline.mjs` 检查：帧对齐、行号越界、字幕有序不重叠、滚动非负、
-内联框不越界、SRT 条数 = 字幕轨道条数、卡片/终端引用的代码块存在。有 error 时退出码 1。
+内联框与源码匹配、SRT 条数 = 字幕轨道条数、卡片/终端引用的代码块存在。有 error 时退出码 1。
+
+自检和渲染都使用 Chrome（可用 `CHROME_PATH` 指定）加载同一模板与字体。自检会抽查聚焦稳定后和段落结束前的内联框，检查文字边界、面板裁剪和字幕遮挡。单句字幕连同代码 chip、间距和底框内边距不能超过 `stageW - 2 × margin`；超宽时按提示拆分段落，再生成时间轴。

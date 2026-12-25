@@ -23,6 +23,7 @@
   root.setProperty("--code-fs", px(L.codeFs));
   root.setProperty("--line-h", px(L.lineH));
   root.setProperty("--code-x0", px(L.codeX0));
+  root.setProperty("--box-pad", px(L.boxPad));
   root.setProperty("--gutter-right", px(L.gutterRight));
   root.setProperty("--tab-size", L.tabSize);
   root.setProperty("--panel-bottom", px(L.panelBottom));
@@ -80,29 +81,24 @@
     return out + esc(line.slice(pos));
   }
 
-  // 高亮层和内联框先建，保证画在文字下面
-  function buildPanel(block, container, { top0, lineH = L.lineH, gutter = false, inlineCount = 0 }) {
+  function buildPanel(block, container, { top0, lineH = L.lineH, gutter = false }) {
     const hl = el("div", "hl", container);
     el("div", "hl-fill", hl);
     el("div", "hl-bar", hl);
-    const inlineEls = Array.from({ length: inlineCount }, () => el("div", "inline", container));
     block.lines.forEach((raw, i) => {
       const line = el("div", "line", container, { top: `${top0 + i * lineH}px` });
       const html = segmentsToHTML(raw, block.segments[i]);
       line.innerHTML = gutter
-        ? `<span class="gut">${i + 1}</span><span class="code">${html}</span>`
+        ? `<span class="gut">${i + 1}</span><span class="code-viewport"><span class="code">${html}</span></span>`
         : `<span class="code">${html}</span>`;
     });
-    return { hl, inlineEls, top0, lineH };
+    return { hl, top0, lineH };
   }
 
-  const mainInline = tracks.inline.filter((k) => k.block === "main");
   const main = buildPanel(blocks.main, codeInner, {
     top0: L.firstLineY - L.lineH / 2 - L.margin,
     gutter: true,
-    inlineCount: mainInline.length,
   });
-
   // 卡片：每个代码块一个宿主层，各自淡入淡出（换卡片时旧内容先淡完、新内容再淡入）
   const textUnits = (text) => Array.from(text).reduce((n, ch) => n + (ch.codePointAt(0) <= 0x7f ? 0.6 : 1), 0);
   function legacyCardLayout(block) {
@@ -124,25 +120,20 @@
   }
 
   // 每个 terminal 段落一个独立内容组（连续 terminal 段落可切换内容，不残留上一段）
-  const termAvail = L.stageW - L.margin * 2 - (L.termX0 - L.margin) - 18;
+  const termSpace = Math.min(L.panelBottom, L.stageH - L.margin - L.subH) - L.termTop;
   const groups = TL.terminal?.groups ?? [TL.terminal?.lines ?? []];
   const termGroups = groups.map((lines) => {
-    const host = el("div", "", termPanel, { position: "absolute", inset: "0", opacity: 0 });
-    const hl = el("div", "hl", host);
+    const host = el("div", "", termPanel, { position: "absolute", width: "100%", overflow: "hidden", opacity: 0 });
+    const inner = el("div", "", host, { position: "relative" });
+    const hl = el("div", "hl", inner);
     el("div", "hl-fill", hl);
     el("div", "hl-bar", hl);
-    const lineNodes = lines.map((text, i) => {
-      const units = textUnits(text);
-      const fontSize = units * L.codeFs > termAvail ? Math.max(14, termAvail / (units * 1.02)) : L.codeFs;
-      const line = el("div", "line", host, {
-        top: `${L.lineH * (i + 1) - L.lineH / 2}px`,
-        opacity: 0,
-        fontSize: `${fontSize}px`,
-      });
+    const lineNodes = lines.map((text) => {
+      const line = el("div", "line", inner, { opacity: 0 });
       line.textContent = text;
       return line;
     });
-    return { host, hl, lineNodes, lineKeys: [] };
+    return { host, inner, hl, lineNodes, lineKeys: [] };
   });
   const termControls = [];
   for (const [i, key] of tracks.terminal.entries()) {
@@ -151,6 +142,42 @@
     else if (k.highlight !== undefined) termGroups[k.group].highlight = k;
     else termControls.push(k);
   }
+
+  function layoutTerminal(g) {
+    const lines = g.lineNodes.map((node) => node.getBoundingClientRect());
+    const rows = Math.max(1, Math.floor(termSpace / L.lineH));
+    const height = Math.min(g.inner.getBoundingClientRect().height, rows * L.lineH);
+    g.host.style.height = px(height);
+    g.host.style.top = px(Math.min(L.lineH / 2, Math.max(0, (termSpace - height) / 2)));
+
+    const scroll = [];
+    const events = [...g.lineKeys, g.highlight].filter(Boolean).sort((a, b) => a.at - b.at);
+    for (const [i, k] of events.entries()) {
+      const line = lines[k.line ?? (k.highlight - 1)];
+      if (!line) continue;
+      const top = line.top - lines[0].top;
+      if (k.highlight !== undefined) {
+        g.hl.style.top = px(top);
+        g.hl.style.height = px(line.height);
+      }
+      const prev = scroll.at(-1)?.to ?? 0;
+      const to = Math.max(top + line.height - height, Math.min(top, prev));
+      if (to === prev) continue;
+      const dur = k.dur || 1 / TL.meta.fps;
+      let at = k.at;
+      if (line.height > height && k.line !== undefined) {
+        if (top !== prev) scroll.push({ at, from: scrollAt(scroll, at), to: top, dur });
+        at = Math.min(at + dur, events[i + 1]?.at ?? Infinity);
+      }
+      scroll.push({ at, from: scrollAt(scroll, at), to, dur });
+    }
+    return scroll;
+  }
+
+  document.fonts.addEventListener("loadingdone", () => {
+    for (const group of termGroups) group.scroll = null;
+    panKeys = null;
+  });
 
   const subEls = tracks.subtitle.map((s) => {
     const node = el("div", "sub", subtitle);
@@ -163,7 +190,17 @@
         return m ? `<code>${esc(m[1])}</code>` : esc(part);
       })
       .join("");
-    return { bg, text };
+    return { cue: s, node, bg, text };
+  });
+
+  const codeNodes = codeInner.querySelectorAll(".code");
+  const mainInline = tracks.inline.map((key, i) => {
+    const code = codeNodes[key.line - 1];
+    const sub = subEls.find(({ cue }) => cue.from === key.at);
+    const label = `inline[${i}] (${sub?.cue.id ?? key.at}) 第 ${key.line} 行`;
+    if (key.block !== "main" || !code) throw new Error(`${label}: 主面板行不存在`);
+    const caption = sub?.cue.plain.trim() ? sub.node : null;
+    return { key, label, code, caption, box: el("span", "inline", code) };
   });
 
   // ---- 轨道采样 -----------------------------------------------------------
@@ -219,7 +256,63 @@
     return o;
   }
 
-  const ADV = L.codeFs * 0.6; // JetBrains Mono 的字符前进宽度 = 0.6em
+  function inlineRange({ key, label, code }) {
+    const raw = blocks.main.lines[key.line - 1];
+    let start = key.col;
+    let end = start + key.len;
+    if (key.text === undefined) {
+      const oldOffset = (col) => {
+        let i = 0;
+        while (col > 0 && i < raw.length) col -= raw[i++] === "\t" ? L.tabSize : 1;
+        return col === 0 ? i : -1;
+      };
+      start = oldOffset(start);
+      end = oldOffset(end);
+    }
+    const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+    const range = new Range();
+    let offset = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const next = offset + node.length;
+      if (start >= offset && start < next) range.setStart(node, start - offset);
+      if (end > offset && end <= next) {
+        range.setEnd(node, end - offset);
+        if (range.toString() === (key.text ?? raw.slice(start, end)) && !range.collapsed) return range;
+        break;
+      }
+      offset = next;
+    }
+    throw new Error(`${label}: 目标文本与框选范围不匹配，请重新构建时间轴`);
+  }
+
+  let panKeys;
+  function layoutInline() {
+    const keys = [];
+    for (const item of mainInline) {
+      const { key, code, box, label } = item;
+      item.range = inlineRange(item);
+      const rect = item.range.getBoundingClientRect();
+      const left = rect.left - code.getBoundingClientRect().left;
+      const width = rect.width + 2 * L.boxPad;
+      const viewport = code.parentElement.getBoundingClientRect();
+      const available = viewport.width;
+      if (width > available) {
+        throw new Error(`${label}: 内联框宽 ${Math.ceil(width)}px，超过可用宽度 ${available}px，请缩短选区`);
+      }
+      box.style.left = px(left - L.boxPad);
+      box.style.width = px(width);
+      const right = left + width;
+      const to = right <= available ? 0 : Math.min(left, right - available + 16);
+      const x = viewport.left + left - to;
+      const sub = item.caption?.getBoundingClientRect();
+      item.avoidSubtitle = sub && x < sub.right && x + width > sub.left;
+      const dur = Math.min(key.fadeIn, (key.until - key.at) / 2);
+      const from = key.at === 0 || !dur ? to : scrollAt(keys, key.at);
+      keys.push({ at: key.at, from, to, dur: dur || 1 / TL.meta.fps });
+      if (to) keys.push({ at: key.until, from: to, to: 0, dur: key.fadeOut || 1 / TL.meta.fps });
+    }
+    return keys;
+  }
 
   function renderAt(t) {
     let termOpen = 0;
@@ -235,36 +328,38 @@
     const bottom = lerp(L.panelBottom, L.panelBottomOpen, termOpen);
     const limit = Math.max(0, L.firstLineY - L.lineH / 2 + blocks.main.lines.length * L.lineH - bottom);
     codePanel.style.height = `${bottom - L.margin}px`;
-    codeInner.style.top = `${-Math.min(limit, scrollAt(tracks.scroll, t))}px`;
+    const y = Math.min(limit, scrollAt(tracks.scroll, t));
 
     // 主面板高亮 + 内联框
     applyHighlight(main, hlByBlock.main, t);
-    mainInline.forEach((k, i) => {
-      const node = main.inlineEls[i];
-      node.style.left = `${L.codeX0 - L.margin + k.col * ADV - L.boxPad}px`;
-      node.style.top = `${L.firstLineY - L.lineH / 2 - L.margin + (k.line - 1) * L.lineH}px`;
-      node.style.width = `${k.len * ADV + L.boxPad * 2}px`;
-      node.style.height = `${L.lineH}px`;
-      node.style.opacity = Math.min(ease((t - k.at) / k.fadeIn), 1 - ease((t - k.until) / k.fadeOut));
-    });
+    panKeys ??= layoutInline();
+    codeInner.style.setProperty("--pan-x", px(scrollAt(panKeys, t)));
+    const safeBottom = L.stageH - L.subH - 2 * L.margin;
+    let lift = 0;
+    for (const { key: k, box, avoidSubtitle } of mainInline) {
+      const opacity = Math.min(ease((t - k.at) / k.fadeIn), 1 - ease((t - k.until) / k.fadeOut));
+      box.style.opacity = opacity;
+      if (avoidSubtitle && opacity > 0 && bottom > safeBottom) {
+        const boxBottom = L.firstLineY + (k.line - 0.5) * L.lineH - y;
+        const overlap = Math.min(boxBottom, bottom) - safeBottom;
+        lift = Math.max(lift, opacity * overlap);
+      }
+    }
+    codeInner.style.top = px(-y - lift);
 
     termPanel.style.transform = `translateY(${(1 - termOpen) * (L.panelBottom - L.panelBottomOpen + 16)}px)`;
     termGroups.forEach((g, gi) => {
       const visible = gi === activeGroup && termOpen > 0;
       g.host.style.opacity = visible ? 1 : 0;
       if (!visible) return;
+      g.scroll ??= layoutTerminal(g);
+      g.inner.style.transform = `translateY(${-scrollAt(g.scroll, t)}px)`;
       g.lineNodes.forEach((node, i) => {
         const key = g.lineKeys[i];
         node.style.opacity = key ? ease((t - key.at) / key.dur) : 0;
       });
       const hk = g.highlight;
-      if (hk) {
-        g.hl.style.top = `${L.lineH * hk.highlight - L.lineH / 2}px`;
-        g.hl.style.height = `${L.lineH}px`;
-        g.hl.style.opacity = ease((t - hk.at) / hk.dur);
-      } else {
-        g.hl.style.opacity = 0;
-      }
+      g.hl.style.opacity = hk ? ease((t - hk.at) / hk.dur) : 0;
     });
 
     // 浮动卡片
@@ -287,8 +382,52 @@
     });
   }
 
+  window.checkLayout = () => {
+    const errors = [];
+    const available = L.stageW - 2 * L.margin;
+    subEls.forEach(({ cue, text }, i) => {
+      const width = text.getBoundingClientRect().width + 2 * L.subPadX;
+      if (width > available || /[\r\n]/.test(cue.text)) {
+        errors.push(`subtitle[${i}] (${cue.id}): 单句字幕过长或含换行（${Math.ceil(width)}px，可用 ${available}px），请拆分段落`);
+      }
+    });
+    panKeys = layoutInline();
+    for (const item of mainInline) {
+      const { key, box, code, label, range } = item;
+      const last = key.until - 1 / TL.meta.fps;
+      const settle = Math.max(T.termSlide, key.fadeIn);
+      const samples = new Set([Math.min(key.at + settle, last), last]);
+      for (const k of tracks.scroll) {
+        if (k.at > key.at && k.at < last) samples.add(Math.min(k.at + k.dur, last));
+      }
+      for (const t of samples) {
+        renderAt(t);
+        const b = box.getBoundingClientRect();
+        const text = range.getBoundingClientRect();
+        const panel = codePanel.getBoundingClientRect();
+        const viewport = code.parentElement.getBoundingClientRect();
+        if (Math.abs(b.left + L.boxPad - text.left) > 0.5 || Math.abs(b.right - L.boxPad - text.right) > 0.5 ||
+            b.top > text.top + 0.5 || b.bottom < text.bottom - 0.5) {
+          errors.push(`${label}: 内联框没有贴合目标文本`);
+          break;
+        }
+        if (b.left < viewport.left - 0.5 || b.right > viewport.right + 0.5 || b.top < panel.top - 0.5 || b.bottom > panel.bottom + 0.5) {
+          errors.push(`${label}: ${t.toFixed(2)}s 内联框超出可见区域，请检查 focus`);
+          break;
+        }
+        const sub = item.caption?.getBoundingClientRect();
+        if (sub && b.bottom > sub.top && b.top < sub.bottom && b.left < sub.right && b.right > sub.left) {
+          errors.push(`${label}: ${t.toFixed(2)}s 内联框被字幕遮挡`);
+          break;
+        }
+      }
+    }
+    renderAt(0);
+    return errors;
+  };
+
   window.renderAt = renderAt;
   window.FPS = TL.meta.fps;
   window.DURATION = TL.meta.duration;
-  renderAt(0);
+  if (!mainInline.length) renderAt(0);
 })();

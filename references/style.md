@@ -17,7 +17,7 @@
 | `lineH` | 42 | 行高 |
 | `firstLineY` | 40 | 第 1 行中心的 y |
 | `codeX0` / `gutterRight` | 114 / 85 | 代码左缘、行号右缘 |
-| `tabSize` | 4 | tab 展开成几列 |
+| `tabSize` | 4 | Tab 制表位间隔（列） |
 | `panelBottom` / `panelBottomOpen` | 712 / 466 | 面板底边（终端未开 / 已开） |
 | `termTop` / `termX0` | 474 / 36 | 终端面板顶边、文字左缘 |
 | `cardBox` | 283,13 → 996,655 | 浮动卡片 |

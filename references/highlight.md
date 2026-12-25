@@ -49,11 +49,13 @@
 
 ## 内联高亮框的列号
 
-`script.yaml` 的 `inline` 给的是文本，不是列号。`build-timeline` 在 **tab 展开成 4 空格**的
-行里 `indexOf`，模板用 `tab-size: 4` 渲染，两边列号一致。直接用原始字符串的 `indexOf` 会少算
-（tab 算 1 个字符，实际占 4 列）。
+`inline` 按源码原文匹配。`col` 和 `len` 是原始字符串的 UTF-16 下标和长度，不是屏幕列数。Chrome 加载字体后用 DOM Range 量取实际文字范围，包括 Tab、中英文混排和跨多个着色节点的文字。
 
-同一段文本出现在多行时报错，要求写成 `{ text, line }` 指定行。
+多行出现相同文本时用 `line` 指定行号。同一行有多个匹配时用 `occurrence` 指定第几次，均从 1 开始。指定位置没有匹配时构建失败，不会退回到别处。
+
+```yaml
+inline: { text: "value", line: 12, occurrence: 2 }
+```
 
 ## 加一门语言
 
