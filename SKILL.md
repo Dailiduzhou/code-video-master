@@ -15,13 +15,17 @@ cd <技能目录>            # 依赖已随仓库装好（bun install）
 bun scripts/build-highlight.mjs  <project>   # 1. tree-sitter + 语言服务器 → 着色分段
 bun scripts/build-timeline.mjs  <project>   # 2. script.yaml → timeline.json + subtitles.srt
 bun scripts/validate-timeline.mjs <project>  # 3. 自检（帧对齐 / 越界 / 重叠）
-bun scripts/render.mjs           <project>   # 4. 逐帧截图 → build/frames/（--shards N 并行；--repair 只复检已有帧）
+bun scripts/render.mjs           <project>   # 4. 逐帧截图 → build/frames/（--shards N 并行；--fast 单拍；--format jpeg --quality 90；--repair 只复检已有帧）
 # 5. 编码：用 ffmpeg-skill 的 sequence.py
 python3 <ffmpeg-skill>/scripts/sequence.py --dir <project>/build/frames \
     --pattern "frame_%05d.png" --fps 60 -o <project>/out.mp4
 ```
 
 `render.mjs` 长片加 `--shards N` 分片并行（帧号是全局的，拼接无接缝）。
+
+- Chrome 加载本地 `file://` 页面，关闭系统代理和组件更新。每个 worker 从临时目录里的预热模板复制独立 profile，文件系统支持时使用写时复制。
+- `--fast` 只等一次 rAF、每帧只截一次，渲染结束后仍会复检坏帧。
+- `--format jpeg --quality N` 输出 JPEG（0–100，默认 95），编码时改用 `frame_%05d.jpg`；单独 `--repair` 时传入相同的格式和质量。
 
 配 TTS（工具自备，本技能只管对接）：
 
@@ -84,7 +88,7 @@ segments:
 | `build/highlight.json` | 每个代码块的着色分段（调试高亮用） |
 | `build/timeline.json` | 渲染器和 TTS 的共同契约 |
 | `build/subtitles.srt` | 字幕时间轴，直接送 TTS |
-| `build/frames/` | 逐帧 PNG（1080p60 下 20 s ≈ 1200 帧） |
+| `build/frames/` | 逐帧 PNG 或 JPEG（1080p60 下 20 s ≈ 1200 帧） |
 | `out.mp4` | 成片 |
 
 ## 规格
@@ -92,5 +96,5 @@ segments:
 - 逻辑舞台 1280×720，`deviceScaleFactor = width/1280`，所以 1080p 是 1.5 倍输出、1440p 是 2 倍
 - 所有轨道时间对齐到 1/fps 帧栅格，换帧率不用改脚本
 - 聚焦尽量居中，滚动不越过内容首尾。使用 easeInOutSine，时长按距离 × 0.37 s / 42 px 计算，限制在 0.15–0.65 s。
-- 截图前等两次 rAF，并连拍到连续两次 PNG 大小相差 <0.5% 才采用；渲染后按相邻帧大小复检、重拍坏帧。
+- 默认截图前等两次 rAF，并连拍到连续两次 PNG 大小相差 <0.5% 才采用；渲染后按相邻帧大小复检、重拍坏帧。
   headless Chrome 约 0.1–0.25% 的概率截到「3×3 平铺」的半成品帧，表现为单帧闪烁
